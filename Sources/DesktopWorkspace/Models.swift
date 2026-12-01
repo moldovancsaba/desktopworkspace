@@ -183,6 +183,15 @@ struct LayoutPreset: Identifiable, Hashable {
             slots: [
                 LayoutSlot(id: 0, label: "Full", rect: NormalizedRect(x: 0, y: 0, width: 1, height: 1))
             ]
+        ),
+        LayoutPreset(
+            id: "stacked-focus",
+            name: "Stacked Focus",
+            slots: [
+                LayoutSlot(id: 0, label: "Focus 1", rect: NormalizedRect(x: 0, y: 0, width: 0.72, height: 1)),
+                LayoutSlot(id: 1, label: "Focus 2", rect: NormalizedRect(x: 0.14, y: 0.04, width: 0.72, height: 0.92)),
+                LayoutSlot(id: 2, label: "Focus 3", rect: NormalizedRect(x: 0.28, y: 0, width: 0.72, height: 1))
+            ]
         )
     ]
 
@@ -266,6 +275,65 @@ struct CodableRect: Codable, Hashable {
     }
 }
 
+enum ResourceKind: String, Codable, CaseIterable, Identifiable {
+    case url = "url"
+    case folder = "folder"
+    case command = "command"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .url: return "URL"
+        case .folder: return "Folder"
+        case .command: return "Command"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .url: return "globe"
+        case .folder: return "folder"
+        case .command: return "terminal"
+        }
+    }
+
+    var placeholder: String {
+        switch self {
+        case .url: return "https://example.com"
+        case .folder: return "~/Projects/my-app"
+        case .command: return "open -a Terminal ~/Projects"
+        }
+    }
+}
+
+struct WorkspaceResource: Identifiable, Codable, Hashable {
+    var id: UUID = UUID()
+    var kind: ResourceKind
+    var value: String
+    var label: String? = nil
+
+    var displayTitle: String {
+        if let label, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return label
+        }
+        return value
+    }
+}
+
+struct SavedTrackedWindow: Codable, Hashable {
+    var slotId: Int
+    var bundleIdentifier: String
+    var windowNumber: Int?
+    var windowTitle: String?
+}
+
+struct SavedActiveSession: Codable, Hashable {
+    var workspaceId: UUID
+    var displayTag: String?
+    var trackedWindows: [SavedTrackedWindow]
+}
+
 struct SavedWorkspace: Identifiable, Codable, Hashable {
     var id: UUID = UUID()
     var name: String
@@ -280,6 +348,7 @@ struct SavedWorkspace: Identifiable, Codable, Hashable {
     var autoLockLayout: Bool = false
     var targetDisplayName: String? = nil
     var savedFrame: CodableRect? = nil
+    var resources: [WorkspaceResource] = []
 
     var effectivePreset: LayoutPreset {
         if let customSlots, !customSlots.isEmpty {
@@ -293,7 +362,7 @@ struct SavedWorkspace: Identifiable, Codable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, presetId, customSlots, slotApps, gap, createNewDesktop, spaceBehavior, openNewWindowIfRunning, mode, autoLockLayout, targetDisplayName, savedFrame
+        case id, name, presetId, customSlots, slotApps, gap, createNewDesktop, spaceBehavior, openNewWindowIfRunning, mode, autoLockLayout, targetDisplayName, savedFrame, resources
     }
 
     init(
@@ -308,7 +377,8 @@ struct SavedWorkspace: Identifiable, Codable, Hashable {
         mode: WorkspaceMode = .tiled,
         autoLockLayout: Bool = false,
         targetDisplayName: String? = nil,
-        savedFrame: CodableRect? = nil
+        savedFrame: CodableRect? = nil,
+        resources: [WorkspaceResource] = []
     ) {
         self.id = id
         self.name = name
@@ -322,6 +392,7 @@ struct SavedWorkspace: Identifiable, Codable, Hashable {
         self.autoLockLayout = autoLockLayout
         self.targetDisplayName = targetDisplayName
         self.savedFrame = savedFrame
+        self.resources = resources
     }
 
     init(from decoder: Decoder) throws {
@@ -343,6 +414,7 @@ struct SavedWorkspace: Identifiable, Codable, Hashable {
         autoLockLayout = try c.decodeIfPresent(Bool.self, forKey: .autoLockLayout) ?? false
         targetDisplayName = try c.decodeIfPresent(String.self, forKey: .targetDisplayName)
         savedFrame = try c.decodeIfPresent(CodableRect.self, forKey: .savedFrame)
+        resources = try c.decodeIfPresent([WorkspaceResource].self, forKey: .resources) ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -359,5 +431,6 @@ struct SavedWorkspace: Identifiable, Codable, Hashable {
         try c.encode(autoLockLayout, forKey: .autoLockLayout)
         try c.encodeIfPresent(targetDisplayName, forKey: .targetDisplayName)
         try c.encodeIfPresent(savedFrame, forKey: .savedFrame)
+        try c.encode(resources, forKey: .resources)
     }
 }

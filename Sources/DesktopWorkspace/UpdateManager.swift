@@ -177,7 +177,7 @@ final class UpdateManager: ObservableObject {
         }
     }
 
-    private func isVersion(_ lhs: String, newerThan rhs: String) -> Bool {
+    func isVersion(_ lhs: String, newerThan rhs: String) -> Bool {
         let lhsSplit = lhs.split(separator: "-", maxSplits: 1)
         let rhsSplit = rhs.split(separator: "-", maxSplits: 1)
         let lParts = (lhsSplit.first ?? "").split(separator: ".").compactMap { Int($0) }

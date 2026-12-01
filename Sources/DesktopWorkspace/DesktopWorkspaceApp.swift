@@ -13,6 +13,9 @@ struct DesktopWorkspaceApp: App {
             ContentView(store: store, windowManager: windowManager, updateManager: updateManager)
                 .task {
                     registerGlobalHotkeys()
+                    windowManager.restoreActiveSessions(workspaces: store.workspaces) { wsId, rect in
+                        store.updateSavedFrame(rect, for: wsId)
+                    }
                     await updateManager.checkForUpdates(silentIfUpToDate: true)
                 }
         }

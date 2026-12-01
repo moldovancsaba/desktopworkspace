@@ -103,6 +103,7 @@ final class WindowManager: ObservableObject {
             if lastActiveWorkspaceId == workspaceId {
                 lastActiveWorkspaceId = activeSessions.keys.first
             }
+            persistActiveSessions()
             setStatus(
                 closeWindows ? "Closed “\(removed.workspace.name)”." : "Stopped tracking “\(removed.workspace.name)”.",
                 severity: .info
@@ -182,6 +183,7 @@ final class WindowManager: ObservableObject {
         }
 
         activeSessions[workspaceId] = session
+        persistActiveSessions()
         Task { await realignWorkspace(id: workspaceId) }
     }
 
@@ -296,58 +298,13 @@ final class WindowManager: ObservableObject {
         var frameContainerAXRect: CGRect?
         var newFrameController: WorkspaceFrameController?
         if workspace.mode == .framed {
-            let wsId = workspace.id
-            let controller = WorkspaceFrameController(workspaceName: workspace.name)
-            frameContainerAXRect = controller.show(on: screen, initialFrame: workspace.savedFrame?.cgRect)
-            controller.onContentRectChanged = { [weak self] contentRect in
-                self?.syncWindows(for: wsId, inAXContainer: contentRect)
-            }
-            controller.onRealignRequested = { [weak self] in
-                Task { @MainActor in
-                    await self?.realignWorkspace(id: wsId)
-                }
-            }
-            controller.onSetMinimized = { [weak self] minimized in
-                self?.setTrackedWindowsMinimized(minimized, for: wsId)
-            }
-            controller.onRaiseMemberWindows = { [weak self] in
-                self?.raiseTrackedWindows(for: wsId)
-            }
-            controller.onFrameSaved = { rect in
-                onFrameSaved?(rect)
-            }
-            controller.onScreenChanged = { [weak self] newScreen in
-                self?.activeSessions[wsId]?.screen = newScreen
-            }
-            controller.dockSlotIndexProvider = { [weak self] in
-                guard let self else { return 0 }
-                let targetTag = (self.activeSessions[wsId]?.screen ?? screen).displayTag
-                let usedIndices = Set(self.activeSessions.values.compactMap { session -> Int? in
-                    guard session.workspace.id != wsId,
-                          session.screen.displayTag == targetTag,
-                          let fc = session.frameController,
-                          fc.isDockedToSidebar else { return nil }
-                    return fc.dockSlotIndex
-                })
-                var index = 0
-                while usedIndices.contains(index) {
-                    index += 1
-                }
-                return index
-            }
-            controller.onClosed = { [weak self] in
-                guard let self else { return }
-                if let removed = self.activeSessions.removeValue(forKey: wsId) {
-                    removed.autoLockTask?.cancel()
-                    self.setStatus("Closed frame for “\(removed.workspace.name)” (member windows remain open).", severity: .info)
-                }
-                self.overflowWarnings.removeValue(forKey: wsId)
-                self.activeWorkspaceIds = Set(self.activeSessions.keys)
-                if self.lastActiveWorkspaceId == wsId {
-                    self.lastActiveWorkspaceId = self.activeSessions.keys.first
-                }
-            }
+            let (controller, rect) = makeFrameController(for: workspace, on: screen, onFrameSaved: onFrameSaved)
+            frameContainerAXRect = rect
             newFrameController = controller
+        }
+
+        if let resourceNote = launchResources(for: workspace) {
+            desktopNote += resourceNote
         }
 
         var usedWindowKeys = Set<String>()
@@ -397,6 +354,7 @@ final class WindowManager: ObservableObject {
         activeSessions[workspace.id] = session
         activeWorkspaceIds = Set(activeSessions.keys)
         lastActiveWorkspaceId = workspace.id
+        persistActiveSessions()
 
         if failedApps.isEmpty {
             let sev: StatusSeverity = desktopNote.isEmpty ? .success : .warning
@@ -993,5 +951,220 @@ final class WindowManager: ObservableObject {
             results.append(contentsOf: findAllElements(in: child, maxDepth: maxDepth - 1, matching: predicate))
         }
         return results
+    }
+
+    // MARK: - Framed Group Helper
+
+    private func makeFrameController(
+        for workspace: SavedWorkspace,
+        on screen: NSScreen,
+        onFrameSaved: ((CGRect) -> Void)?
+    ) -> (WorkspaceFrameController, CGRect) {
+        let wsId = workspace.id
+        let controller = WorkspaceFrameController(workspaceName: workspace.name)
+        let contentRect = controller.show(on: screen, initialFrame: workspace.savedFrame?.cgRect)
+        controller.onContentRectChanged = { [weak self] contentRect in
+            self?.syncWindows(for: wsId, inAXContainer: contentRect)
+        }
+        controller.onRealignRequested = { [weak self] in
+            Task { @MainActor in
+                await self?.realignWorkspace(id: wsId)
+            }
+        }
+        controller.onSetMinimized = { [weak self] minimized in
+            self?.setTrackedWindowsMinimized(minimized, for: wsId)
+        }
+        controller.onRaiseMemberWindows = { [weak self] in
+            self?.raiseTrackedWindows(for: wsId)
+        }
+        controller.onFrameSaved = { rect in
+            onFrameSaved?(rect)
+        }
+        controller.onScreenChanged = { [weak self] newScreen in
+            self?.activeSessions[wsId]?.screen = newScreen
+            self?.persistActiveSessions()
+        }
+        controller.dockSlotIndexProvider = { [weak self] in
+            guard let self else { return 0 }
+            let targetTag = (self.activeSessions[wsId]?.screen ?? screen).displayTag
+            let usedIndices = Set(self.activeSessions.values.compactMap { session -> Int? in
+                guard session.workspace.id != wsId,
+                      session.screen.displayTag == targetTag,
+                      let fc = session.frameController,
+                      fc.isDockedToSidebar else { return nil }
+                return fc.dockSlotIndex
+            })
+            var index = 0
+            while usedIndices.contains(index) {
+                index += 1
+            }
+            return index
+        }
+        controller.onClosed = { [weak self] in
+            guard let self else { return }
+            if let removed = self.activeSessions.removeValue(forKey: wsId) {
+                removed.autoLockTask?.cancel()
+                self.setStatus("Closed frame for “\(removed.workspace.name)” (member windows remain open).", severity: .info)
+            }
+            self.overflowWarnings.removeValue(forKey: wsId)
+            self.activeWorkspaceIds = Set(self.activeSessions.keys)
+            if self.lastActiveWorkspaceId == wsId {
+                self.lastActiveWorkspaceId = self.activeSessions.keys.first
+            }
+            self.persistActiveSessions()
+        }
+        return (controller, contentRect)
+    }
+
+    // MARK: - Companion Resource Launching
+
+    @discardableResult
+    private func launchResources(for workspace: SavedWorkspace) -> String? {
+        guard !workspace.resources.isEmpty else { return nil }
+        let isSandboxed = ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
+        var skippedCommands = 0
+
+        for resource in workspace.resources {
+            let raw = resource.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { continue }
+
+            switch resource.kind {
+            case .url:
+                let normalized = raw.contains("://") ? raw : "https://\(raw)"
+                if let url = URL(string: normalized) {
+                    NSWorkspace.shared.open(url)
+                }
+            case .folder:
+                let expanded = NSString(string: raw).expandingTildeInPath
+                NSWorkspace.shared.open(URL(fileURLWithPath: expanded))
+            case .command:
+                if isSandboxed {
+                    skippedCommands += 1
+                    continue
+                }
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+                proc.arguments = ["-lc", raw]
+                try? proc.run()
+            }
+        }
+
+        if skippedCommands > 0 {
+            return " (skipped \(skippedCommands) shell command(s) in App Sandbox)"
+        }
+        return nil
+    }
+
+    // MARK: - Active Session Persistence & Re-Attach
+
+    private var activeSessionsURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let folder = appSupport.appendingPathComponent("DesktopWorkspace", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent("active_sessions.json")
+    }
+
+    private func persistActiveSessions() {
+        let snapshots: [SavedActiveSession] = activeSessions.values.map { session in
+            let tracked: [SavedTrackedWindow] = session.trackedSlotWindows.compactMap { (slotId, win) in
+                guard isWindowAlive(win) else { return nil }
+                let pid = pidForElement(win)
+                let bundleId = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+                    ?? session.workspace.slotApps[slotId]?.bundleIdentifier
+                    ?? ""
+                guard !bundleId.isEmpty else { return nil }
+                let title = stringAttribute(win, kAXTitleAttribute)
+                return SavedTrackedWindow(
+                    slotId: slotId,
+                    bundleIdentifier: bundleId,
+                    windowNumber: nil,
+                    windowTitle: title
+                )
+            }
+            return SavedActiveSession(
+                workspaceId: session.workspace.id,
+                displayTag: session.screen.displayTag,
+                trackedWindows: tracked
+            )
+        }
+
+        do {
+            let data = try JSONEncoder().encode(snapshots)
+            try data.write(to: activeSessionsURL, options: .atomic)
+        } catch {
+            // Non-fatal persistence error
+        }
+    }
+
+    func restoreActiveSessions(workspaces: [SavedWorkspace], onFrameSaved: ((UUID, CGRect) -> Void)? = nil) {
+        refreshAccessibilityStatus()
+        guard isAccessibilityGranted else { return }
+        guard let data = try? Data(contentsOf: activeSessionsURL),
+              let snapshots = try? JSONDecoder().decode([SavedActiveSession].self, from: data),
+              !snapshots.isEmpty else {
+            return
+        }
+
+        var usedKeys = Set<String>()
+        var restoredCount = 0
+
+        for snap in snapshots {
+            guard activeSessions[snap.workspaceId] == nil,
+                  let ws = workspaces.first(where: { $0.id == snap.workspaceId }),
+                  let screen = targetScreen(for: ws) else { continue }
+
+            var slotWindows: [Int: AXUIElement] = [:]
+            for item in snap.trackedWindows {
+                let apps = NSRunningApplication.runningApplications(withBundleIdentifier: item.bundleIdentifier)
+                for app in apps {
+                    let appEl = AXUIElementCreateApplication(app.processIdentifier)
+                    let candidates = standardWindows(of: appEl).filter { win in
+                        let key = windowIdentityKey(win, pid: app.processIdentifier)
+                        return !usedKeys.contains(key)
+                    }
+                    let matched: AXUIElement?
+                    if let expectedTitle = item.windowTitle, !expectedTitle.isEmpty {
+                        matched = candidates.first(where: { stringAttribute($0, kAXTitleAttribute) == expectedTitle })
+                            ?? candidates.first
+                    } else {
+                        matched = candidates.first
+                    }
+                    if let win = matched {
+                        usedKeys.insert(windowIdentityKey(win, pid: app.processIdentifier))
+                        slotWindows[item.slotId] = win
+                        break
+                    }
+                }
+            }
+
+            guard !slotWindows.isEmpty else { continue }
+
+            var frameController: WorkspaceFrameController?
+            if ws.mode == .framed {
+                let (fc, _) = makeFrameController(for: ws, on: screen) { rect in
+                    onFrameSaved?(ws.id, rect)
+                }
+                frameController = fc
+            }
+
+            var session = ActiveWorkspaceSession(
+                workspace: ws,
+                screen: screen,
+                trackedSlotWindows: slotWindows,
+                frameController: frameController,
+                autoLockTask: nil,
+                onFrameSaved: { rect in onFrameSaved?(ws.id, rect) }
+            )
+            session.autoLockTask = makeAutoLockTask(for: ws.id)
+            activeSessions[ws.id] = session
+            restoredCount += 1
+        }
+
+        if restoredCount > 0 {
+            activeWorkspaceIds = Set(activeSessions.keys)
+            lastActiveWorkspaceId = activeSessions.keys.first
+            persistActiveSessions()
+            setStatus("Re-attached \(restoredCount) active workspace session(s).", severity: .info)
+        }
     }
 }

@@ -8,6 +8,8 @@ struct ContentView: View {
     @State private var pickingSlot: LayoutSlot?
     @State private var workspacePendingDelete: SavedWorkspace?
     @State private var pendingPresetReplacement: LayoutPreset?
+    @State private var newResourceKind: ResourceKind = .url
+    @State private var newResourceValue: String = ""
 
     var body: some View {
         NavigationSplitView {
@@ -592,6 +594,82 @@ struct ContentView: View {
                     .padding(12)
                     .background(Color.primary.opacity(0.04))
                     .cornerRadius(10)
+
+                    // Companion Resources (URLs, Folders, Terminal Commands)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Companion Resources")
+                                .font(.headline)
+                            Spacer()
+                            Text("Opened automatically when launching this workspace")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if !ws.resources.isEmpty {
+                            VStack(spacing: 6) {
+                                ForEach(ws.resources) { res in
+                                    HStack(spacing: 8) {
+                                        Image(systemName: res.kind.systemImage)
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 18)
+                                        Text(res.kind.title)
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 60, alignment: .leading)
+                                        Text(res.displayTitle)
+                                            .font(.subheadline)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer()
+                                        Button {
+                                            workspace.wrappedValue.resources.removeAll { $0.id == res.id }
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("Remove resource")
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(Color.primary.opacity(0.04))
+                                    .cornerRadius(6)
+                                }
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Picker("", selection: $newResourceKind) {
+                                ForEach(ResourceKind.allCases) { kind in
+                                    Label(kind.title, systemImage: kind.systemImage).tag(kind)
+                                }
+                            }
+                            .frame(width: 120)
+
+                            TextField(newResourceKind.placeholder, text: $newResourceValue)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit {
+                                    addPendingResource(to: workspace)
+                                }
+
+                            if newResourceKind == .folder {
+                                Button("Browse…") {
+                                    browseForResourceFolder()
+                                }
+                                .buttonStyle(.bordered)
+                            }
+
+                            Button("Add") {
+                                addPendingResource(to: workspace)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(newResourceValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                    .padding(12)
+                    .background(Color.primary.opacity(0.04))
+                    .cornerRadius(10)
                 }
                 .padding(16)
             }
@@ -630,6 +708,23 @@ struct ContentView: View {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
         case .error:
             Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+        }
+    }
+
+    private func addPendingResource(to workspace: Binding<SavedWorkspace>) {
+        let trimmed = newResourceValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        workspace.wrappedValue.resources.append(WorkspaceResource(kind: newResourceKind, value: trimmed))
+        newResourceValue = ""
+    }
+
+    private func browseForResourceFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            newResourceValue = url.path
         }
     }
 

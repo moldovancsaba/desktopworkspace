@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.5.0] - 2026-12-01
+### Added
+- **Stacked Focus Layout Preset:** Added a 10th built-in layout (`Stacked Focus`) designed for narrower laptop screens where 2–3 wide apps share a staggered focus zone without triggering min-width overflows.
+- **Companion Resources:** Workspaces can now launch companion URLs, local project folders, or terminal commands automatically on launch.
+- **Active Session Re-Attach:** Persists active workspace snapshots (`active_sessions.json`) and re-attaches to still-open windows (and Framed Groups) when Desktop Workspace restarts.
+- **Unit Test Suite (`Tests/DesktopWorkspaceTests`):** Added automated `swift test` coverage for layout math, backward-compatible model decoding, semver comparisons, and `WorkspaceStore` bindings.
+### Changed
+- **Documentation:** Updated `README.md` to document all `v1.3.0`–`v1.5.0` features.
+
 ## [1.4.2] - 2026-11-23
 ### Fixed
 - **Active Workspace Lifecycle & Overflow Cleanup:** Deleting an active workspace now stops its session cleanly; `stopWorkspace` clears stale `overflowWarnings` badges; `WorkspaceStore.binding(for:)` looks up by `id` instead of capturing array index.

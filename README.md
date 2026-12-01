@@ -4,13 +4,14 @@ A lightweight, native macOS SwiftUI app by **Moldovan Csaba Kft** ([moldovancsab
 
 ## Features
 
-- **9 Built-in Tiling Layouts:** 3 Columns, 2 Top + 1 Bottom, 1 Top + 2 Bottom, 2 Columns, 1 Left + 2 Right, 2 Left + 1 Right, 2×2 Grid, 3 Rows, and Full Screen.
+- **10 Built-in Tiling Layouts + Capture Current Desktop:** 3 Columns, 2 Top + 1 Bottom, 1 Top + 2 Bottom, 2 Columns, 1 Left + 2 Right, 2 Left + 1 Right, 2×2 Grid, 3 Rows, Full Screen, **Stacked Focus** (for narrower laptop displays), plus one-click **Capture Current Desktop** to save any custom window arrangement.
 - **Installed Apps & Open Windows Picker:** Assign any installed macOS app, or pick specific currently open windows by title (e.g., two browser windows side-by-side) with duplicate-window prevention.
-- **Two Workspace Modes:**
-  - **Full Screen Tiled:** Aligns apps edge-to-edge across your chosen display.
-  - **Framed Group:** Groups the workspace inside a resizable container frame you can move/resize as a set, maximize/restore, or dock to the sidebar.
-- **Active Workspace Controls:** Live `Active` / `Launched` status, **Open Workspace** (brings all windows to front), **Re-Align** (`⌘⇧R`, also reopens closed apps), **Close** (stops and closes member windows), **Auto-Lock Alignment**, and **Drag & Drop Slot Swapping**.
-- **Live Property Updates & Persistence:** Editing gap, layout, slots, display, or Auto-Lock on an active workspace updates windows immediately; workspaces and frame geometry persist in `~/Library/Application Support/DesktopWorkspace/workspaces.json`.
+- **Companion Resources:** Automatically open URLs, local project folders, or terminal commands alongside each workspace.
+- **Two Workspace Modes & Three Space Behaviors:**
+  - **Full Screen Tiled** or **Framed Group** (click-through container frame you can move, resize, maximize, or dock to the sidebar).
+  - **Current Desktop**, **New Desktop** (Mission Control), or **Virtual Switch** (instantaneous, animation-free switching on the current Space).
+- **Smart Overflow Guard & Auto-Lock:** Clamps apps with hardcoded minimum widths inside container bounds, flags constrained slots, and optionally snaps drifted windows back automatically.
+- **Global Hotkeys & Session Re-Attach:** `⌥⌘1–9` to launch or focus workspaces from anywhere, `⌥⌘R` (`⌘⇧R` in-app) to Re-Align, and automatic re-attachment to still-open windows across app restarts.
 - **Two-Lane Updates:** Direct/GitHub builds check GitHub Releases automatically (`UpdateManager`) and install notarized `.zip` updates in place; Mac App Store builds update via the Mac App Store.
 
 ## Requirements
@@ -26,6 +27,9 @@ A lightweight, native macOS SwiftUI app by **Moldovan Csaba Kft** ([moldovancsab
 
 # Build .app, .dmg, .pkg, .zip, and SHA256SUMS.txt
 ./scripts/package_all.sh
+
+# Run unit tests
+swift test
 ```
 
 See [docs/RELEASE_AND_PUBLISHING_GUIDE.md](docs/RELEASE_AND_PUBLISHING_GUIDE.md) for the full release, notarization, and App Store Connect checklist.
