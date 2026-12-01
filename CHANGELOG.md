@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1] - 2026-12-01
+### Fixed
+- **Rock-Solid Window Control (`CFEqual` Identity):** Replaced mutable position/size `windowIdentityKey` exclusions with stable `CFEqual` `AXUIElement` tracking in `launchWorkspace`, `realignWorkspace`, `openOrFindWindow`, and `restoreActiveSessions`, eliminating slot-stealing when windows move or resize.
+- **Safe Fallbacks & Clean Window Discovery:** Removed the unsafe `standardWindows.first` fallback in `openOrFindWindow`, kept `rawWindowTitle` separate from `displayTitle` suffixes in `RunningWindowItem`, improved `CGWindowNumber` 4D bounds matching (`x, y, width, height`), and targeted `CGEvent.postToPid` for `Cmd+N`.
+- **Re-Align, Auto-Lock & Restart Retention:** Activated apps alongside `kAXRaiseAction` in `raiseTrackedWindows`, skipped macOS native Full Screen windows (`AXFullScreen`) and background raises in `makeAutoLockTask`, persisted re-acquired windows in `realignWorkspace`, respected `snap.displayTag` in `restoreActiveSessions`, and retried session restore when Accessibility is granted.
+- **Goldfish 3-Columns + Already-Open Apps UX:** Defaulted new/starter workspaces to `Current Desktop` and `New Window if Running = false`, debounced `syncUpdatedWorkspace` slider updates, relaunched on `spaceBehavior` change, and replaced `"Close Windows"` with a `"Stop"` menu (`Stop Tracking (Keep Windows)` / `Close All Windows`).
+
 ## [1.5.0] - 2026-12-01
 ### Added
 - **Stacked Focus Layout Preset:** Added a 10th built-in layout (`Stacked Focus`) designed for narrower laptop screens where 2–3 wide apps share a staggered focus zone without triggering min-width overflows.

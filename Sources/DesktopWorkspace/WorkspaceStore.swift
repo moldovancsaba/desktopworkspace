@@ -261,14 +261,20 @@ final class WorkspaceStore: ObservableObject {
                         displayTitle = "Window #\(winIdx) (\(Int(sz.width))×\(Int(sz.height)))\(isMin ? " (Minimized)" : "")"
                     }
 
-                    // Match CGWindowNumber by closest bounds
+                    // Match CGWindowNumber by closest 4D bounds (x, y, width, height)
                     let axRect = CGRect(origin: pos, size: sz)
                     let matchedCG = cgByPid[pid]?.min(by: { a, b in
-                        let da = abs(a.bounds.origin.x - axRect.origin.x) + abs(a.bounds.origin.y - axRect.origin.y) + abs(a.bounds.width - axRect.width)
-                        let db = abs(b.bounds.origin.x - axRect.origin.x) + abs(b.bounds.origin.y - axRect.origin.y) + abs(b.bounds.width - axRect.width)
+                        let da = abs(a.bounds.origin.x - axRect.origin.x)
+                            + abs(a.bounds.origin.y - axRect.origin.y)
+                            + abs(a.bounds.width - axRect.width)
+                            + abs(a.bounds.height - axRect.height)
+                        let db = abs(b.bounds.origin.x - axRect.origin.x)
+                            + abs(b.bounds.origin.y - axRect.origin.y)
+                            + abs(b.bounds.width - axRect.width)
+                            + abs(b.bounds.height - axRect.height)
                         return da < db
                     })
-                    let winNum = matchedCG?.num ?? (Int(pid) * 1000 + winIdx)
+                    let winNum = matchedCG?.num ?? 0
 
                     items.append(RunningWindowItem(
                         id: "\(pid)-\(winNum)-\(winIdx)",
@@ -278,6 +284,7 @@ final class WorkspaceStore: ObservableObject {
                         bundleIdentifier: bundleId,
                         bundlePath: bundleURL.path,
                         windowTitle: displayTitle,
+                        rawWindowTitle: rawTitle,
                         icon: icon
                     ))
                 }

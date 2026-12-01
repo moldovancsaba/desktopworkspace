@@ -117,7 +117,7 @@ final class WindowManager: ObservableObject {
         session.workspace = updated
         session.frameController?.workspaceName = updated.name
 
-        if old.mode != updated.mode {
+        if old.mode != updated.mode || old.spaceBehavior != updated.spaceBehavior {
             await launchWorkspace(updated, onFrameSaved: session.onFrameSaved)
             return
         }
@@ -307,7 +307,7 @@ final class WindowManager: ObservableObject {
             desktopNote += resourceNote
         }
 
-        var usedWindowKeys = Set<String>()
+        var usedElements: [AXUIElement] = []
         var slotWindows: [Int: AXUIElement] = [:]
         var arrangedCount = 0
         var failedApps: [String] = []
@@ -326,10 +326,9 @@ final class WindowManager: ObservableObject {
             if let window = await openOrFindWindow(
                 for: assignment,
                 openNewWindowIfRunning: workspace.openNewWindowIfRunning,
-                excludingWindowKeys: usedWindowKeys
+                excludingElements: usedElements
             ) {
-                let key = windowIdentityKey(window, pid: pidForElement(window))
-                usedWindowKeys.insert(key)
+                usedElements.append(window)
                 slotWindows[slot.id] = window
                 if let clampedSize = applyFrame(targetRect, to: window, containerBounds: containerBounds) {
                     slotOverflows[slot.id] = clampedSize
@@ -398,9 +397,9 @@ final class WindowManager: ObservableObject {
         let containerBounds = containerAX ?? screenAXBounds(screen)
         lastActiveWorkspaceId = workspaceId
 
-        var usedWindowKeys = Set<String>()
+        var usedElements: [AXUIElement] = []
         for (_, win) in session.trackedSlotWindows where isWindowAlive(win) {
-            usedWindowKeys.insert(windowIdentityKey(win, pid: pidForElement(win)))
+            usedElements.append(win)
         }
 
         var alignedCount = 0
@@ -422,10 +421,9 @@ final class WindowManager: ObservableObject {
             } else if let reopened = await openOrFindWindow(
                 for: assignment,
                 openNewWindowIfRunning: ws.openNewWindowIfRunning,
-                excludingWindowKeys: usedWindowKeys
+                excludingElements: usedElements
             ) {
-                let key = windowIdentityKey(reopened, pid: pidForElement(reopened))
-                usedWindowKeys.insert(key)
+                usedElements.append(reopened)
                 session.trackedSlotWindows[slot.id] = reopened
                 if let clampedSize = applyFrame(targetRect, to: reopened, containerBounds: containerBounds) {
                     slotOverflows[slot.id] = clampedSize
@@ -436,6 +434,7 @@ final class WindowManager: ObservableObject {
 
         overflowWarnings[workspaceId] = slotOverflows.isEmpty ? nil : slotOverflows
         activeSessions[workspaceId] = session
+        persistActiveSessions()
         raiseTrackedWindows(for: workspaceId)
         setStatus("Re-aligned \(alignedCount) windows for “\(ws.name)”.", severity: .success)
     }
@@ -446,7 +445,13 @@ final class WindowManager: ObservableObject {
 
     private func raiseTrackedWindows(for workspaceId: UUID) {
         guard let session = activeSessions[workspaceId] else { return }
+        var activatedPids = Set<pid_t>()
         for (_, win) in session.trackedSlotWindows {
+            let pid = pidForElement(win)
+            if pid > 0, !activatedPids.contains(pid) {
+                activatedPids.insert(pid)
+                NSRunningApplication(processIdentifier: pid)?.activate()
+            }
             AXUIElementPerformAction(win, kAXRaiseAction as CFString)
         }
     }
@@ -509,7 +514,7 @@ final class WindowManager: ObservableObject {
 
                 for slot in ws.preset.slots {
                     guard let win = session.trackedSlotWindows[slot.id] else { continue }
-                    if self.isWindowMinimized(win) { continue }
+                    if self.isWindowMinimized(win) || self.isWindowFullScreen(win) { continue }
                     let expected: CGRect
                     if let containerAX {
                         expected = slot.rect.accessibilityRect(inAXContainer: containerAX, gap: ws.gap)
@@ -534,7 +539,7 @@ final class WindowManager: ObservableObject {
                             abs(curSize.width - effectiveRect.width) > 8 ||
                             abs(curSize.height - effectiveRect.height) > 8
                         if drifted {
-                            if let clamped = self.applyFrame(expected, to: win, containerBounds: containerBounds) {
+                            if let clamped = self.applyFrame(expected, to: win, containerBounds: containerBounds, raiseWindow: false) {
                                 self.overflowWarnings[workspaceId, default: [:]][slot.id] = clamped
                             }
                         }
@@ -644,7 +649,7 @@ final class WindowManager: ObservableObject {
     private func openOrFindWindow(
         for assignment: AppAssignment,
         openNewWindowIfRunning: Bool,
-        excludingWindowKeys: Set<String>
+        excludingElements: [AXUIElement]
     ) async -> AXUIElement? {
         let existingRunning = NSRunningApplication.runningApplications(withBundleIdentifier: assignment.bundleIdentifier).first
 
@@ -652,20 +657,28 @@ final class WindowManager: ObservableObject {
             let pid = running.processIdentifier
             let appElement = AXUIElementCreateApplication(pid)
             let existingWindows = standardWindows(of: appElement)
-            let existingKeys = Set(existingWindows.map { windowIdentityKey($0, pid: pid) })
 
-            // If user picked an already-open window (preferredWindowNumber or preferredWindowTitle), match it first
-            let unused = existingWindows.filter { !excludingWindowKeys.contains(windowIdentityKey($0, pid: pid)) }
+            // Match unused windows using stable CFEqual AXUIElement identity
+            let unused = existingWindows.filter { !containsElement($0, in: excludingElements) }
             if let winNum = assignment.preferredWindowNumber,
-               let cgBounds = cgWindowBounds(windowNumber: winNum),
-               let matchedByBounds = unused.min(by: { a, b in
-                   let ar = CGRect(origin: pointAttribute(a, kAXPositionAttribute) ?? .zero, size: sizeAttribute(a, kAXSizeAttribute) ?? .zero)
-                   let br = CGRect(origin: pointAttribute(b, kAXPositionAttribute) ?? .zero, size: sizeAttribute(b, kAXSizeAttribute) ?? .zero)
-                   let da = abs(ar.origin.x - cgBounds.origin.x) + abs(ar.origin.y - cgBounds.origin.y) + abs(ar.width - cgBounds.width)
-                   let db = abs(br.origin.x - cgBounds.origin.x) + abs(br.origin.y - cgBounds.origin.y) + abs(br.width - cgBounds.width)
-                   return da < db
-               }) {
-                return matchedByBounds
+               let cgBounds = cgWindowBounds(windowNumber: winNum) {
+                var bestWindow: AXUIElement?
+                var bestDistance = Double.greatestFiniteMagnitude
+                for candidate in unused {
+                    let pos = pointAttribute(candidate, kAXPositionAttribute) ?? .zero
+                    let sz = sizeAttribute(candidate, kAXSizeAttribute) ?? .zero
+                    let dist = abs(pos.x - cgBounds.origin.x)
+                        + abs(pos.y - cgBounds.origin.y)
+                        + abs(sz.width - cgBounds.width)
+                        + abs(sz.height - cgBounds.height)
+                    if dist < bestDistance {
+                        bestDistance = dist
+                        bestWindow = candidate
+                    }
+                }
+                if let matchedByBounds = bestWindow, bestDistance <= 120 {
+                    return matchedByBounds
+                }
             }
             if let preferred = assignment.preferredWindowTitle, !preferred.isEmpty {
                 if let exact = unused.first(where: { (stringAttribute($0, kAXTitleAttribute) ?? "") == preferred }) {
@@ -676,7 +689,7 @@ final class WindowManager: ObservableObject {
                 }) {
                     return partial
                 }
-                if let anyUnused = unused.first {
+                if !openNewWindowIfRunning, let anyUnused = unused.first {
                     return anyUnused
                 }
             }
@@ -686,35 +699,32 @@ final class WindowManager: ObservableObject {
                 try? await Task.sleep(nanoseconds: 180_000_000)
 
                 if !existingWindows.isEmpty {
-                    // Try File -> New Window / New via AXMenuBar first, fallback to Cmd+N
+                    // Try File -> New Window / New via AXMenuBar first, fallback to PID-targeted Cmd+N
                     if !triggerNewWindowMenuItem(on: appElement) {
-                        sendCommandN()
+                        sendCommandN(to: pid)
                     }
                 } else {
                     // App had 0 windows; opening its URL creates a fresh window on current desktop
                     await launchAppBundle(assignment)
                 }
 
-                // Wait for a brand new window
-                for _ in 0..<25 {
+                // Wait for a brand new window (shortened poll when opening a new window in an already-running app)
+                let attempts = existingWindows.isEmpty ? 25 : 14
+                for _ in 0..<attempts {
                     try? await Task.sleep(nanoseconds: 150_000_000)
                     let current = standardWindows(of: appElement)
                     if let brandNew = current.first(where: {
-                        let key = windowIdentityKey($0, pid: pid)
-                        return !existingKeys.contains(key) && !excludingWindowKeys.contains(key)
+                        !containsElement($0, in: existingWindows) && !containsElement($0, in: excludingElements)
                     }) {
                         return brandNew
                     }
                 }
             }
 
-            // Fallback: pick an unused existing window
-            if let fallback = standardWindows(of: appElement).first(where: {
-                !excludingWindowKeys.contains(windowIdentityKey($0, pid: pid))
-            }) {
-                return fallback
-            }
-            return standardWindows(of: appElement).first
+            // Fallback: pick an unused existing window (never steal a window already assigned to another slot)
+            return standardWindows(of: appElement).first(where: {
+                !containsElement($0, in: excludingElements)
+            })
         } else {
             guard let running = await launchAppBundle(assignment) else {
                 return nil
@@ -725,7 +735,7 @@ final class WindowManager: ObservableObject {
             for _ in 0..<40 {
                 try? await Task.sleep(nanoseconds: 150_000_000)
                 let windows = standardWindows(of: appElement)
-                if let win = windows.first(where: { !excludingWindowKeys.contains(windowIdentityKey($0, pid: pid)) }) {
+                if let win = windows.first(where: { !containsElement($0, in: excludingElements) }) {
                     return win
                 }
             }
@@ -783,21 +793,21 @@ final class WindowManager: ObservableObject {
         return false
     }
 
-    private func sendCommandN() {
+    private func sendCommandN(to pid: pid_t) {
         let src = CGEventSource(stateID: .hidSystemState)
         // 'n' virtual key is 45
         let down = CGEvent(keyboardEventSource: src, virtualKey: 45, keyDown: true)
         down?.flags = .maskCommand
         let up = CGEvent(keyboardEventSource: src, virtualKey: 45, keyDown: false)
         up?.flags = .maskCommand
-        down?.post(tap: .cghidEventTap)
-        up?.post(tap: .cghidEventTap)
+        down?.postToPid(pid)
+        up?.postToPid(pid)
     }
 
     // MARK: - Window Framing
 
     @discardableResult
-    private func applyFrame(_ rect: CGRect, to window: AXUIElement, containerBounds: CGRect? = nil) -> CGSize? {
+    private func applyFrame(_ rect: CGRect, to window: AXUIElement, containerBounds: CGRect? = nil, raiseWindow: Bool = true) -> CGSize? {
         // Unminimize if needed
         var minimizedRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimizedRef) == .success,
@@ -838,8 +848,23 @@ final class WindowManager: ObservableObject {
             AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, posVal)
         }
 
-        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        if raiseWindow {
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        }
         return overflowSize
+    }
+
+    private func containsElement(_ element: AXUIElement, in list: [AXUIElement]) -> Bool {
+        list.contains { CFEqual($0, element) }
+    }
+
+    private func isWindowFullScreen(_ window: AXUIElement) -> Bool {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &ref) == .success,
+              let val = ref as? Bool else {
+            return false
+        }
+        return val
     }
 
     // MARK: - AX Helpers
@@ -1105,13 +1130,13 @@ final class WindowManager: ObservableObject {
             return
         }
 
-        var usedKeys = Set<String>()
+        var usedElements: [AXUIElement] = []
         var restoredCount = 0
 
         for snap in snapshots {
             guard activeSessions[snap.workspaceId] == nil,
                   let ws = workspaces.first(where: { $0.id == snap.workspaceId }),
-                  let screen = targetScreen(for: ws) else { continue }
+                  let screen = (snap.displayTag.flatMap { tag in NSScreen.screens.first(where: { $0.displayTag == tag }) } ?? targetScreen(for: ws)) else { continue }
 
             var slotWindows: [Int: AXUIElement] = [:]
             for item in snap.trackedWindows {
@@ -1119,8 +1144,7 @@ final class WindowManager: ObservableObject {
                 for app in apps {
                     let appEl = AXUIElementCreateApplication(app.processIdentifier)
                     let candidates = standardWindows(of: appEl).filter { win in
-                        let key = windowIdentityKey(win, pid: app.processIdentifier)
-                        return !usedKeys.contains(key)
+                        !containsElement(win, in: usedElements)
                     }
                     let matched: AXUIElement?
                     if let expectedTitle = item.windowTitle, !expectedTitle.isEmpty {
@@ -1130,7 +1154,7 @@ final class WindowManager: ObservableObject {
                         matched = candidates.first
                     }
                     if let win = matched {
-                        usedKeys.insert(windowIdentityKey(win, pid: app.processIdentifier))
+                        usedElements.append(win)
                         slotWindows[item.slotId] = win
                         break
                     }

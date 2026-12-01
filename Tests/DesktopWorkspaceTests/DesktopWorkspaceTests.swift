@@ -90,4 +90,21 @@ final class DesktopWorkspaceTests: XCTestCase {
         XCTAssertEqual(binding.wrappedValue.id, added.id)
         binding.wrappedValue.name = "ShouldNotCrash"
     }
+
+    func testRunningWindowItemDoesNotLeakDisplaySuffixes() {
+        let item = RunningWindowItem(
+            id: "123-0-1",
+            pid: 123,
+            windowNumber: 0,
+            appName: "Safari",
+            bundleIdentifier: "com.apple.Safari",
+            bundlePath: "/Applications/Safari.app",
+            windowTitle: "Window #1 (1200×800) (Minimized)",
+            rawWindowTitle: "",
+            icon: NSImage()
+        )
+        let assignment = item.toAssignment()
+        XCTAssertNil(assignment.preferredWindowTitle)
+        XCTAssertNil(assignment.preferredWindowNumber)
+    }
 }

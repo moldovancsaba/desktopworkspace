@@ -10,6 +10,7 @@ struct ContentView: View {
     @State private var pendingPresetReplacement: LayoutPreset?
     @State private var newResourceKind: ResourceKind = .url
     @State private var newResourceValue: String = ""
+    @State private var syncTask: Task<Void, Never>?
 
     var body: some View {
         NavigationSplitView {
@@ -27,6 +28,11 @@ struct ContentView: View {
             windowManager.refreshAccessibilityStatus()
         }
         .task(id: windowManager.isAccessibilityGranted) {
+            if windowManager.isAccessibilityGranted && !windowManager.hasActiveWorkspace {
+                windowManager.restoreActiveSessions(workspaces: store.workspaces) { wsId, rect in
+                    store.updateSavedFrame(rect, for: wsId)
+                }
+            }
             while !windowManager.isAccessibilityGranted && !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 windowManager.refreshAccessibilityStatus()
@@ -327,14 +333,19 @@ struct ContentView: View {
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                     .help("Reset this workspace's windows to their proper alignment (⌘⇧R in-app, ⌥⌘R global)")
 
-                    Button {
-                        windowManager.stopWorkspace(id: ws.id, closeWindows: true)
+                    Menu {
+                        Button("Stop Tracking (Keep Windows)") {
+                            windowManager.stopWorkspace(id: ws.id, closeWindows: false)
+                        }
+                        Divider()
+                        Button("Close All Windows", role: .destructive) {
+                            windowManager.stopWorkspace(id: ws.id, closeWindows: true)
+                        }
                     } label: {
-                        Label("Close Windows", systemImage: "xmark.circle")
+                        Label("Stop", systemImage: "stop.circle")
                     }
-                    .buttonStyle(.bordered)
                     .controlSize(.large)
-                    .help("Close all member windows and stop tracking this workspace (closing only the Framed Group keeps member windows open)")
+                    .help("Stop managing this workspace or close all its member windows")
                 } else if windowManager.hasActiveWorkspace {
                     Button {
                         Task { await windowManager.realignActiveWorkspace() }
@@ -690,7 +701,10 @@ struct ContentView: View {
         }
         .onChange(of: ws) { _, updated in
             if windowManager.isActive(updated.id) {
-                Task {
+                syncTask?.cancel()
+                syncTask = Task {
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    guard !Task.isCancelled else { return }
                     await windowManager.syncUpdatedWorkspace(updated)
                 }
             }

@@ -216,15 +216,38 @@ struct RunningWindowItem: Identifiable, Hashable {
     let bundleIdentifier: String
     let bundlePath: String
     let windowTitle: String
+    let rawWindowTitle: String
     let icon: NSImage
+
+    init(
+        id: String,
+        pid: pid_t,
+        windowNumber: Int,
+        appName: String,
+        bundleIdentifier: String,
+        bundlePath: String,
+        windowTitle: String,
+        rawWindowTitle: String = "",
+        icon: NSImage
+    ) {
+        self.id = id
+        self.pid = pid
+        self.windowNumber = windowNumber
+        self.appName = appName
+        self.bundleIdentifier = bundleIdentifier
+        self.bundlePath = bundlePath
+        self.windowTitle = windowTitle
+        self.rawWindowTitle = rawWindowTitle
+        self.icon = icon
+    }
 
     func toAssignment() -> AppAssignment {
         AppAssignment(
             bundleIdentifier: bundleIdentifier,
             name: appName,
             path: bundlePath,
-            preferredWindowTitle: windowTitle.isEmpty ? nil : windowTitle,
-            preferredWindowNumber: windowNumber
+            preferredWindowTitle: rawWindowTitle.isEmpty ? nil : rawWindowTitle,
+            preferredWindowNumber: windowNumber > 0 ? windowNumber : nil
         )
     }
 
@@ -342,8 +365,8 @@ struct SavedWorkspace: Identifiable, Codable, Hashable {
     /// Keyed by slot index (0, 1, 2, ...)
     var slotApps: [Int: AppAssignment] = [:]
     var gap: Double = 0
-    var spaceBehavior: SpaceBehavior = .newMissionControlDesktop
-    var openNewWindowIfRunning: Bool = true
+    var spaceBehavior: SpaceBehavior = .currentDesktop
+    var openNewWindowIfRunning: Bool = false
     var mode: WorkspaceMode = .tiled
     var autoLockLayout: Bool = false
     var targetDisplayName: String? = nil
@@ -372,8 +395,8 @@ struct SavedWorkspace: Identifiable, Codable, Hashable {
         customSlots: [LayoutSlot]? = nil,
         slotApps: [Int: AppAssignment] = [:],
         gap: Double = 0,
-        spaceBehavior: SpaceBehavior = .newMissionControlDesktop,
-        openNewWindowIfRunning: Bool = true,
+        spaceBehavior: SpaceBehavior = .currentDesktop,
+        openNewWindowIfRunning: Bool = false,
         mode: WorkspaceMode = .tiled,
         autoLockLayout: Bool = false,
         targetDisplayName: String? = nil,
