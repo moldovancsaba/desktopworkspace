@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0] - 2026-12-02
+### Fixed & Hardened (Production Lock-Down)
+- **Background Lifecycle:** Disabled `NSSupportsAutomaticTermination` in `Info.plist` so macOS never silently terminates the app when the main window closes (preserving `MenuBarExtra`, global hotkeys, Framed Groups, and Auto-Lock).
+- **Concurrency & State Integrity:** Eliminated async state-clobbering races in `WindowManager.realignWorkspace`, avoided re-running companion resources when `syncUpdatedWorkspace` switches `mode`/`spaceBehavior`, aligned `SavedWorkspace.init(from:)` `openNewWindowIfRunning` fallback to `false`, and pruned dead windows + stale `overflowWarnings` in `makeAutoLockTask`.
+- **Multi-Monitor Capture & UX:** Upgraded `captureCurrentDesktop()` to target the most-populated display, set `targetDisplayName`, and record `preferredWindowNumber`; hid traffic lights on docked Framed Group pills, reduced global mouse-monitor overhead, added `"Stop Tracking (Keep Windows)"` to `MenuBarExtra`, clarified inactive-workspace `Re-Align` toolbar labeling, and prompted Accessibility on `Capture`.
+- **Maintenance, Security & Tests:** Added `os.Logger` diagnostics, verified `TeamIdentifier=GZE5C5C4L8` in `UpdateManager`, updated `PRIVACY.md` for Direct update checks, automated `NOTARIZE=1` + post-staple checksums in `scripts/package_all.sh`, and isolated `DesktopWorkspaceTests` from live `workspaces.json`.
+
 ## [1.5.1] - 2026-12-01
 ### Fixed
 - **Rock-Solid Window Control (`CFEqual` Identity):** Replaced mutable position/size `windowIdentityKey` exclusions with stable `CFEqual` `AXUIElement` tracking in `launchWorkspace`, `realignWorkspace`, `openOrFindWindow`, and `restoreActiveSessions`, eliminating slot-stealing when windows move or resize.

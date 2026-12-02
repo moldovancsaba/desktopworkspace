@@ -45,7 +45,7 @@ struct ContentView: View {
                 let slotLabels = Dictionary(uniqueKeysWithValues: ws.preset.slots.map { ($0.id, $0.label) })
                 let assignedWindows: [Int: String] = Dictionary(
                     ws.slotApps.compactMap { (slotId, app) -> (Int, String)? in
-                        guard slotId != slot.id, let winNum = app.preferredWindowNumber else { return nil }
+                        guard slotId != slot.id, let winNum = app.preferredWindowNumber, winNum > 0 else { return nil }
                         return (winNum, slotLabels[slotId] ?? "Slot \(slotId + 1)")
                     },
                     uniquingKeysWith: { first, _ in first }
@@ -186,6 +186,7 @@ struct ContentView: View {
                         case .needsAccessibility:
                             windowManager.statusMessage = "Grant Accessibility permission first to capture open windows."
                             windowManager.statusSeverity = .warning
+                            windowManager.requestAccessibilityPermission(openSettingsImmediately: false)
                         case .noOpenWindows:
                             windowManager.statusMessage = "No visible app windows found on the current screen to capture."
                             windowManager.statusSeverity = .warning
@@ -350,12 +351,12 @@ struct ContentView: View {
                     Button {
                         Task { await windowManager.realignActiveWorkspace() }
                     } label: {
-                        Label("Re-Align", systemImage: "arrow.triangle.2.circlepath")
+                        Label("Re-Align \(windowManager.activeWorkspaceName ?? "Active")", systemImage: "arrow.triangle.2.circlepath")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.large)
                     .keyboardShortcut("r", modifiers: [.command, .shift])
-                    .help("Reset active workspace windows to their proper alignment (⌘⇧R in-app, ⌥⌘R global)")
+                    .help("Reset the active workspace's windows to their proper alignment (⌘⇧R in-app, ⌥⌘R global)")
                 }
 
                 Button {

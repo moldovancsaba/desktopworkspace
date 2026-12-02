@@ -141,6 +141,21 @@ final class UpdateManager: ObservableObject {
                 return
             }
 
+            // Verify TeamIdentifier matches GZE5C5C4L8
+            let teamCheck = Process()
+            let teamPipe = Pipe()
+            teamCheck.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            teamCheck.arguments = ["-dv", "--verbose=2", newAppURL.path]
+            teamCheck.standardError = teamPipe
+            try teamCheck.run()
+            teamCheck.waitUntilExit()
+            let teamOutput = String(data: teamPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            guard teamCheck.terminationStatus == 0, teamOutput.contains("TeamIdentifier=GZE5C5C4L8") else {
+                statusText = "Update developer team verification failed."
+                isInstalling = false
+                return
+            }
+
             let currentAppURL = Bundle.main.bundleURL
             guard FileManager.default.isWritableFile(atPath: currentAppURL.deletingLastPathComponent().path) else {
                 statusText = "Move DesktopWorkspace.app to a writable folder (or update via GitHub Releases)."

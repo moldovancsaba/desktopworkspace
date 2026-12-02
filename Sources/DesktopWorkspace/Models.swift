@@ -432,7 +432,7 @@ struct SavedWorkspace: Identifiable, Codable, Hashable {
             let legacyNewDesktop = try c.decodeIfPresent(Bool.self, forKey: .createNewDesktop) ?? true
             spaceBehavior = legacyNewDesktop ? .newMissionControlDesktop : .currentDesktop
         }
-        openNewWindowIfRunning = try c.decodeIfPresent(Bool.self, forKey: .openNewWindowIfRunning) ?? true
+        openNewWindowIfRunning = try c.decodeIfPresent(Bool.self, forKey: .openNewWindowIfRunning) ?? false
         mode = try c.decodeIfPresent(WorkspaceMode.self, forKey: .mode) ?? .tiled
         autoLockLayout = try c.decodeIfPresent(Bool.self, forKey: .autoLockLayout) ?? false
         targetDisplayName = try c.decodeIfPresent(String.self, forKey: .targetDisplayName)

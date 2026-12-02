@@ -160,6 +160,7 @@ final class WorkspaceFrameController: NSObject, ObservableObject, NSWindowDelega
         if isDockedToSidebar {
             isDockedToSidebar = false
             dockSlotIndex = nil
+            setTrafficLightsHidden(false, on: win)
             win.level = .normal
             if let restore = savedExpandedFrame {
                 win.setFrame(restore, display: true, animate: true)
@@ -172,6 +173,7 @@ final class WorkspaceFrameController: NSObject, ObservableObject, NSWindowDelega
         } else {
             savedExpandedFrame = win.frame
             isDockedToSidebar = true
+            setTrafficLightsHidden(true, on: win)
             win.ignoresMouseEvents = false
             onSetMinimized?(true)
             let slotIndex = dockSlotIndexProvider?() ?? 0
@@ -196,13 +198,20 @@ final class WorkspaceFrameController: NSObject, ObservableObject, NSWindowDelega
         }
     }
 
+    private func setTrafficLightsHidden(_ hidden: Bool, on win: NSWindow) {
+        for buttonType: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+            win.standardWindowButton(buttonType)?.isHidden = hidden
+        }
+    }
+
     // MARK: - WindowServer Pass-Through Hit Testing
 
     private func installMouseMonitors() {
         removeMouseMonitors()
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
-            Task { @MainActor in
-                self?.updateMouseHitTesting(at: NSEvent.mouseLocation)
+            MainActor.assumeIsolated {
+                guard let self, self.window != nil, !self.isDockedToSidebar else { return }
+                self.updateMouseHitTesting(at: NSEvent.mouseLocation)
             }
         }
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
@@ -297,6 +306,13 @@ final class WorkspaceFrameController: NSObject, ObservableObject, NSWindowDelega
             guard let self, let win = self.window, let rect = self.currentContentAXRect() else { return }
             if let screen = win.screen {
                 self.onScreenChanged?(screen)
+                if self.isMaximized {
+                    let vis = screen.visibleFrame
+                    let resizedAway = abs(win.frame.width - vis.width) > 20 || abs(win.frame.height - vis.height) > 20
+                    if resizedAway {
+                        self.isMaximized = false
+                    }
+                }
             }
             if !self.isMaximized && !self.isDockedToSidebar {
                 self.onFrameSaved?(win.frame)

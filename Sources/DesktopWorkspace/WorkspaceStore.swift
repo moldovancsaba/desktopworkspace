@@ -2,6 +2,9 @@ import Foundation
 import AppKit
 import SwiftUI
 import ApplicationServices
+import os
+
+private let storeLogger = Logger(subsystem: "com.moldovancsaba.DesktopWorkspace", category: "WorkspaceStore")
 
 enum CaptureResult {
     case success(SavedWorkspace)
@@ -26,14 +29,21 @@ final class WorkspaceStore: ObservableObject {
 
     private let saveURL: URL
 
-    init() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let folder = appSupport.appendingPathComponent("DesktopWorkspace", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        self.saveURL = folder.appendingPathComponent("workspaces.json")
+    init(saveURL: URL? = nil, loadAppsOnInit: Bool = true) {
+        if let saveURL {
+            self.saveURL = saveURL
+            try? FileManager.default.createDirectory(at: saveURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        } else {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            let folder = appSupport.appendingPathComponent("DesktopWorkspace", isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            self.saveURL = folder.appendingPathComponent("workspaces.json")
+        }
 
         loadWorkspaces()
-        loadInstalledApps()
+        if loadAppsOnInit {
+            loadInstalledApps()
+        }
     }
 
     var selectedWorkspace: SavedWorkspace? {
@@ -105,7 +115,7 @@ final class WorkspaceStore: ObservableObject {
             let data = try encoder.encode(workspaces)
             try data.write(to: saveURL, options: .atomic)
         } catch {
-            print("Failed to save workspaces: \(error)")
+            storeLogger.error("Failed to save workspaces: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -325,25 +335,39 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    /// Captures all currently visible standard windows on the main/active screen into a new Custom workspace.
+    /// Captures all currently visible standard windows on the active/most-populated screen into a new Custom workspace.
     func captureCurrentDesktop() -> CaptureResult {
         guard AXIsProcessTrusted() else { return .needsAccessibility }
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return .noOpenWindows }
+        guard !NSScreen.screens.isEmpty else { return .noOpenWindows }
 
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
-        let visible = screen.visibleFrame
-        let containerTopAX = primaryHeight - (visible.origin.y + visible.height)
-        let containerAX = CGRect(x: visible.origin.x, y: containerTopAX, width: visible.width, height: visible.height)
-
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         let myPid = ProcessInfo.processInfo.processIdentifier
         let regularApps = NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != myPid && $0.bundleIdentifier != nil && $0.bundleURL != nil
         }
 
-        var slots: [LayoutSlot] = []
-        var slotApps: [Int: AppAssignment] = [:]
-        var slotIndex = 0
+        // Collect all visible standard windows across apps + CGWindow IDs
+        let cgList = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+        var cgByPid: [pid_t: [(num: Int, bounds: CGRect)]] = [:]
+        for info in cgList {
+            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                  let num = info[kCGWindowNumber as String] as? Int,
+                  let b = info[kCGWindowBounds as String] as? [String: Any],
+                  let x = b["X"] as? Double, let y = b["Y"] as? Double,
+                  let w = b["Width"] as? Double, let h = b["Height"] as? Double else { continue }
+            cgByPid[pid, default: []].append((num, CGRect(x: x, y: y, width: w, height: h)))
+        }
 
+        struct CapturedWin {
+            let bundleId: String
+            let appName: String
+            let bundlePath: String
+            let rect: CGRect
+            let rawTitle: String
+            let winNum: Int?
+        }
+
+        var allWindows: [CapturedWin] = []
         for app in regularApps {
             guard let bundleId = app.bundleIdentifier, let bundleURL = app.bundleURL else { continue }
             let pid = app.processIdentifier
@@ -365,26 +389,65 @@ final class WorkspaceStore: ObservableObject {
                       sz.width >= 150, sz.height >= 150 else { continue }
 
                 let winRect = CGRect(origin: pos, size: sz)
-                let clipped = winRect.intersection(containerAX)
-                guard !clipped.isNull, clipped.width >= 100, clipped.height >= 100 else { continue }
-
-                let norm = NormalizedRect(
-                    x: max(0, min(1, (clipped.origin.x - containerAX.origin.x) / containerAX.width)),
-                    y: max(0, min(1, (clipped.origin.y - containerAX.origin.y) / containerAX.height)),
-                    width: max(0.1, min(1, clipped.width / containerAX.width)),
-                    height: max(0.1, min(1, clipped.height / containerAX.height))
-                )
-
                 let rawTitle = (axString(win, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                slots.append(LayoutSlot(id: slotIndex, label: appName, rect: norm))
-                slotApps[slotIndex] = AppAssignment(
-                    bundleIdentifier: bundleId,
-                    name: appName,
-                    path: bundleURL.path,
-                    preferredWindowTitle: rawTitle.isEmpty ? nil : rawTitle
-                )
-                slotIndex += 1
+                let matchedCG = cgByPid[pid]?.min(by: { a, b in
+                    let da = abs(a.bounds.origin.x - winRect.origin.x) + abs(a.bounds.origin.y - winRect.origin.y) + abs(a.bounds.width - winRect.width) + abs(a.bounds.height - winRect.height)
+                    let db = abs(b.bounds.origin.x - winRect.origin.x) + abs(b.bounds.origin.y - winRect.origin.y) + abs(b.bounds.width - winRect.width) + abs(b.bounds.height - winRect.height)
+                    return da < db
+                })
+                allWindows.append(CapturedWin(
+                    bundleId: bundleId,
+                    appName: appName,
+                    bundlePath: bundleURL.path,
+                    rect: winRect,
+                    rawTitle: rawTitle,
+                    winNum: matchedCG?.num
+                ))
             }
+        }
+
+        guard !allWindows.isEmpty else { return .noOpenWindows }
+
+        // Pick the screen that contains the most visible windows (preferring NSScreen.main on ties)
+        let preferredFallback = NSScreen.main ?? NSScreen.screens[0]
+        let screen = NSScreen.screens.max(by: { a, b in
+            let aVis = a.visibleFrame
+            let aAX = CGRect(x: aVis.origin.x, y: primaryHeight - (aVis.origin.y + aVis.height), width: aVis.width, height: aVis.height)
+            let bVis = b.visibleFrame
+            let bAX = CGRect(x: bVis.origin.x, y: primaryHeight - (bVis.origin.y + bVis.height), width: bVis.width, height: bVis.height)
+            let countA = allWindows.filter { $0.rect.intersection(aAX).width >= 100 && $0.rect.intersection(aAX).height >= 100 }.count
+            let countB = allWindows.filter { $0.rect.intersection(bAX).width >= 100 && $0.rect.intersection(bAX).height >= 100 }.count
+            if countA != countB { return countA < countB }
+            return a != preferredFallback && b == preferredFallback
+        }) ?? preferredFallback
+
+        let visible = screen.visibleFrame
+        let containerAX = CGRect(x: visible.origin.x, y: primaryHeight - (visible.origin.y + visible.height), width: visible.width, height: visible.height)
+
+        var slots: [LayoutSlot] = []
+        var slotApps: [Int: AppAssignment] = [:]
+        var slotIndex = 0
+
+        for item in allWindows {
+            let clipped = item.rect.intersection(containerAX)
+            guard !clipped.isNull, clipped.width >= 100, clipped.height >= 100 else { continue }
+
+            let norm = NormalizedRect(
+                x: max(0, min(1, (clipped.origin.x - containerAX.origin.x) / containerAX.width)),
+                y: max(0, min(1, (clipped.origin.y - containerAX.origin.y) / containerAX.height)),
+                width: max(0.1, min(1, clipped.width / containerAX.width)),
+                height: max(0.1, min(1, clipped.height / containerAX.height))
+            )
+
+            slots.append(LayoutSlot(id: slotIndex, label: item.appName, rect: norm))
+            slotApps[slotIndex] = AppAssignment(
+                bundleIdentifier: item.bundleId,
+                name: item.appName,
+                path: item.bundlePath,
+                preferredWindowTitle: item.rawTitle.isEmpty ? nil : item.rawTitle,
+                preferredWindowNumber: item.winNum
+            )
+            slotIndex += 1
         }
 
         guard !slots.isEmpty else { return .noOpenWindows }
@@ -393,7 +456,8 @@ final class WorkspaceStore: ObservableObject {
             presetId: "custom",
             customSlots: slots,
             slotApps: slotApps,
-            spaceBehavior: .currentDesktop
+            spaceBehavior: .currentDesktop,
+            targetDisplayName: screen.displayTag
         )
         workspaces.append(ws)
         selectedWorkspaceId = ws.id

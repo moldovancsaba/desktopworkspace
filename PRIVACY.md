@@ -8,7 +8,7 @@ Desktop Workspace respects your privacy and is designed to operate entirely on y
 ## Data Collection
 
 - **No Personal Data Collected:** Desktop Workspace does not collect, transmit, sell, or share any personal information, usage analytics, crash reports, or telemetry.
-- **No Network Connections:** The app does not communicate with external servers.
+- **Update Checks (Direct Builds Only):** Direct GitHub builds query `api.github.com` solely to check for newer signed releases of Desktop Workspace (`moldovancsaba/desktopworkspace`). No personal or device identifiers are sent. Mac App Store builds make no external network connections.
 
 ## Local Storage
 

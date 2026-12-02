@@ -61,7 +61,10 @@ struct DesktopWorkspaceApp: App {
                         Button("Re-Align \(activeWs.name)") {
                             Task { await windowManager.realignWorkspace(id: activeWs.id) }
                         }
-                        Button("Close \(activeWs.name)") {
+                        Button("Stop Tracking \(activeWs.name)") {
+                            windowManager.stopWorkspace(id: activeWs.id, closeWindows: false)
+                        }
+                        Button("Close \(activeWs.name) Windows") {
                             windowManager.stopWorkspace(id: activeWs.id, closeWindows: true)
                         }
                     }
@@ -78,6 +81,7 @@ struct DesktopWorkspaceApp: App {
                 case .needsAccessibility:
                     windowManager.statusMessage = "Accessibility permission is required to capture open windows."
                     windowManager.statusSeverity = .warning
+                    windowManager.requestAccessibilityPermission(openSettingsImmediately: false)
                 case .noOpenWindows:
                     windowManager.statusMessage = "No open standard windows found on the current desktop to capture."
                     windowManager.statusSeverity = .warning

@@ -51,7 +51,18 @@ else
 fi
 rm -f "$COMPONENT_PKG"
 
-# 5. Generate SHA-256 checksums
+# 5. Optional Apple Notarization & Stapling (set NOTARIZE=1 with ASC_KEY_PATH/ASC_KEY_ID/ASC_ISSUER_ID)
+if [[ "${NOTARIZE:-0}" == "1" ]]; then
+    xcrun notarytool submit "$DMG_PATH" --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait
+    xcrun notarytool submit "$PKG_PATH" --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait
+    xcrun stapler staple "$PKG_PATH"
+    xcrun stapler staple "$DMG_PATH"
+    xcrun stapler staple "$BUNDLE_DIR"
+    rm -f "$ZIP_PATH"
+    ditto -c -k --sequesterRsrc --keepParent "$BUNDLE_DIR" "$ZIP_PATH"
+fi
+
+# 6. Generate SHA-256 checksums (after any notarization/stapling)
 (
     cd "$BUILD_DIR"
     shasum -a 256 "${APP_NAME}-${VERSION}.dmg" "${APP_NAME}-${VERSION}.zip" "${APP_NAME}-${VERSION}.pkg" > SHA256SUMS.txt

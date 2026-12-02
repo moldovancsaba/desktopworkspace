@@ -234,14 +234,20 @@ struct AppPickerSheet: View {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        if panel.runModal() == .OK, let url = panel.url,
-           let bundle = Bundle(url: url),
-           let bundleId = bundle.bundleIdentifier {
-            let name = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
-                ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
-                ?? url.deletingPathExtension().lastPathComponent
-            onPick(AppAssignment(bundleIdentifier: bundleId, name: name, path: url.path))
-            dismiss()
+        if panel.runModal() == .OK, let url = panel.url {
+            if let bundle = Bundle(url: url), let bundleId = bundle.bundleIdentifier {
+                let name = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+                    ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
+                    ?? url.deletingPathExtension().lastPathComponent
+                onPick(AppAssignment(bundleIdentifier: bundleId, name: name, path: url.path))
+                dismiss()
+            } else {
+                let alert = NSAlert()
+                alert.messageText = "Unsupported Application Bundle"
+                alert.informativeText = "“\(url.lastPathComponent)” does not contain a valid bundle identifier and cannot be assigned."
+                alert.alertStyle = .warning
+                alert.runModal()
+            }
         }
     }
 }

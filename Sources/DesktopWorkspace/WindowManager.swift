@@ -1,6 +1,9 @@
 import Foundation
 import AppKit
 import ApplicationServices
+import os
+
+private let wmLogger = Logger(subsystem: "com.moldovancsaba.DesktopWorkspace", category: "WindowManager")
 
 enum StatusSeverity {
     case info, success, warning, error
@@ -118,7 +121,7 @@ final class WindowManager: ObservableObject {
         session.frameController?.workspaceName = updated.name
 
         if old.mode != updated.mode || old.spaceBehavior != updated.spaceBehavior {
-            await launchWorkspace(updated, onFrameSaved: session.onFrameSaved)
+            await launchWorkspace(updated, onFrameSaved: session.onFrameSaved, skipResources: true)
             return
         }
 
@@ -187,7 +190,10 @@ final class WindowManager: ObservableObject {
         Task { await realignWorkspace(id: workspaceId) }
     }
 
-    init() {
+    private let customActiveSessionsURL: URL?
+
+    init(activeSessionsURL: URL? = nil) {
+        self.customActiveSessionsURL = activeSessionsURL
         activeObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
@@ -240,7 +246,7 @@ final class WindowManager: ObservableObject {
     }
 
     @discardableResult
-    func launchWorkspace(_ workspace: SavedWorkspace, onFrameSaved: ((CGRect) -> Void)? = nil) async -> Bool {
+    func launchWorkspace(_ workspace: SavedWorkspace, onFrameSaved: ((CGRect) -> Void)? = nil, skipResources: Bool = false) async -> Bool {
         guard !isLaunching else { return false }
         refreshAccessibilityStatus()
         guard isAccessibilityGranted else {
@@ -303,7 +309,7 @@ final class WindowManager: ObservableObject {
             newFrameController = controller
         }
 
-        if let resourceNote = launchResources(for: workspace) {
+        if !skipResources, let resourceNote = launchResources(for: workspace) {
             desktopNote += resourceNote
         }
 
@@ -375,7 +381,7 @@ final class WindowManager: ObservableObject {
 
     func realignWorkspace(id workspaceId: UUID) async {
         refreshAccessibilityStatus()
-        guard isAccessibilityGranted, var session = activeSessions[workspaceId] else {
+        guard isAccessibilityGranted, let session = activeSessions[workspaceId] else {
             setStatus("Launch a workspace first to re-align its windows.", severity: .warning)
             return
         }
@@ -404,6 +410,7 @@ final class WindowManager: ObservableObject {
 
         var alignedCount = 0
         var slotOverflows: [Int: CGSize] = [:]
+        var reopenedWindows: [Int: AXUIElement] = [:]
         for slot in ws.preset.slots {
             guard let assignment = ws.slotApps[slot.id] else { continue }
             let targetRect: CGRect
@@ -423,8 +430,10 @@ final class WindowManager: ObservableObject {
                 openNewWindowIfRunning: ws.openNewWindowIfRunning,
                 excludingElements: usedElements
             ) {
+                // Abort if the workspace was stopped while awaiting openOrFindWindow
+                guard activeSessions[workspaceId] != nil else { return }
                 usedElements.append(reopened)
-                session.trackedSlotWindows[slot.id] = reopened
+                reopenedWindows[slot.id] = reopened
                 if let clampedSize = applyFrame(targetRect, to: reopened, containerBounds: containerBounds) {
                     slotOverflows[slot.id] = clampedSize
                 }
@@ -432,11 +441,16 @@ final class WindowManager: ObservableObject {
             }
         }
 
+        // Re-read the live session after async awaits so concurrent swaps/edits are never clobbered
+        guard var liveSession = activeSessions[workspaceId] else { return }
+        for (slotId, win) in reopenedWindows {
+            liveSession.trackedSlotWindows[slotId] = win
+        }
         overflowWarnings[workspaceId] = slotOverflows.isEmpty ? nil : slotOverflows
-        activeSessions[workspaceId] = session
+        activeSessions[workspaceId] = liveSession
         persistActiveSessions()
         raiseTrackedWindows(for: workspaceId)
-        setStatus("Re-aligned \(alignedCount) windows for “\(ws.name)”.", severity: .success)
+        setStatus("Re-aligned \(alignedCount) windows for “\(liveSession.workspace.name)”.", severity: .success)
     }
 
     private func isWindowAlive(_ window: AXUIElement) -> Bool {
@@ -543,6 +557,15 @@ final class WindowManager: ObservableObject {
                                 self.overflowWarnings[workspaceId, default: [:]][slot.id] = clamped
                             }
                         }
+                    } else if var liveSession = self.activeSessions[workspaceId] {
+                        // Prune closed/dead window and stale overflow warning
+                        liveSession.trackedSlotWindows.removeValue(forKey: slot.id)
+                        self.activeSessions[workspaceId] = liveSession
+                        self.overflowWarnings[workspaceId]?.removeValue(forKey: slot.id)
+                        if self.overflowWarnings[workspaceId]?.isEmpty == true {
+                            self.overflowWarnings.removeValue(forKey: workspaceId)
+                        }
+                        self.persistActiveSessions()
                     }
                 }
             }
@@ -1070,7 +1093,11 @@ final class WindowManager: ObservableObject {
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
                 proc.arguments = ["-lc", raw]
-                try? proc.run()
+                do {
+                    try proc.run()
+                } catch {
+                    wmLogger.error("Failed to run companion command: \(error.localizedDescription, privacy: .public)")
+                }
             }
         }
 
@@ -1083,6 +1110,10 @@ final class WindowManager: ObservableObject {
     // MARK: - Active Session Persistence & Re-Attach
 
     private var activeSessionsURL: URL {
+        if let customActiveSessionsURL {
+            try? FileManager.default.createDirectory(at: customActiveSessionsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            return customActiveSessionsURL
+        }
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let folder = appSupport.appendingPathComponent("DesktopWorkspace", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -1117,7 +1148,7 @@ final class WindowManager: ObservableObject {
             let data = try JSONEncoder().encode(snapshots)
             try data.write(to: activeSessionsURL, options: .atomic)
         } catch {
-            // Non-fatal persistence error
+            wmLogger.error("Failed to persist active sessions: \(error.localizedDescription, privacy: .public)")
         }
     }
 

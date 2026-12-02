@@ -38,8 +38,24 @@ final class DesktopWorkspaceTests: XCTestCase {
         XCTAssertEqual(decoded.name, "Legacy")
         XCTAssertEqual(decoded.presetId, "2-columns")
         XCTAssertEqual(decoded.spaceBehavior, .currentDesktop)
+        XCTAssertFalse(decoded.openNewWindowIfRunning)
         XCTAssertTrue(decoded.resources.isEmpty)
         XCTAssertNil(decoded.customSlots)
+    }
+
+    func testSavedActiveSessionRoundTrip() throws {
+        let session = SavedActiveSession(
+            workspaceId: UUID(),
+            displayTag: "Built-in Retina Display#1",
+            trackedWindows: [
+                SavedTrackedWindow(slotId: 0, bundleIdentifier: "com.apple.Safari", windowNumber: 42, windowTitle: "Start Page")
+            ]
+        )
+        let data = try JSONEncoder().encode([session])
+        let decoded = try JSONDecoder().decode([SavedActiveSession].self, from: data)
+        XCTAssertEqual(decoded.count, 1)
+        XCTAssertEqual(decoded[0].displayTag, "Built-in Retina Display#1")
+        XCTAssertEqual(decoded[0].trackedWindows.first?.windowNumber, 42)
     }
 
     func testSavedWorkspaceEncodesAndDecodesResources() throws {
@@ -73,7 +89,12 @@ final class DesktopWorkspaceTests: XCTestCase {
 
     @MainActor
     func testWorkspaceStoreBindingSafeAfterDeletion() {
-        let store = WorkspaceStore()
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dw-test-\(UUID().uuidString)")
+            .appendingPathComponent("workspaces.json")
+        defer { try? FileManager.default.removeItem(at: tempURL.deletingLastPathComponent()) }
+
+        let store = WorkspaceStore(saveURL: tempURL, loadAppsOnInit: false)
         let initialCount = store.workspaces.count
         store.addWorkspace()
         XCTAssertEqual(store.workspaces.count, initialCount + 1)
