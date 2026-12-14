@@ -141,13 +141,14 @@ final class WorkspaceFrameController: NSObject, ObservableObject, NSWindowDelega
         let screen = win.screen ?? NSScreen.main ?? NSScreen.screens.first
         guard let visible = screen?.visibleFrame else { return }
 
+        let shouldAnimate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if isMaximized, let restore = savedPreMaximizeFrame {
             isMaximized = false
-            win.setFrame(restore, display: true, animate: true)
+            win.setFrame(restore, display: true, animate: shouldAnimate)
         } else {
             savedPreMaximizeFrame = win.frame
             isMaximized = true
-            win.setFrame(visible, display: true, animate: true)
+            win.setFrame(visible, display: true, animate: shouldAnimate)
         }
         scheduleSync()
     }
@@ -157,13 +158,14 @@ final class WorkspaceFrameController: NSObject, ObservableObject, NSWindowDelega
         let screen = win.screen ?? NSScreen.main ?? NSScreen.screens.first
         guard let visible = screen?.visibleFrame else { return }
 
+        let shouldAnimate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if isDockedToSidebar {
             isDockedToSidebar = false
             dockSlotIndex = nil
             setTrafficLightsHidden(false, on: win)
             win.level = .normal
             if let restore = savedExpandedFrame {
-                win.setFrame(restore, display: true, animate: true)
+                win.setFrame(restore, display: true, animate: shouldAnimate)
             }
             onSetMinimized?(false)
             updateMouseHitTesting(at: NSEvent.mouseLocation)
@@ -194,7 +196,7 @@ final class WorkspaceFrameController: NSObject, ObservableObject, NSWindowDelega
                 height: dockHeight
             )
             win.level = .floating
-            win.setFrame(dockRect, display: true, animate: true)
+            win.setFrame(dockRect, display: true, animate: shouldAnimate)
         }
     }
 
@@ -381,6 +383,7 @@ private struct WorkspaceFrameHeaderView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .help("Reset all windows in this frame to their proper alignment (and reopen closed apps)")
+                    .accessibilityLabel("Re-align frame windows")
 
                     Button(action: onToggleSidebar) {
                         Image(systemName: "sidebar.left")

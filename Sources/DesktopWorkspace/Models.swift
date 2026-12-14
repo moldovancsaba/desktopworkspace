@@ -372,6 +372,8 @@ struct SavedWorkspace: Identifiable, Codable, Hashable {
     var targetDisplayName: String? = nil
     var savedFrame: CodableRect? = nil
     var resources: [WorkspaceResource] = []
+    var focusCurtainEnabled: Bool = false
+    var showAssistiveHUD: Bool = false
 
     var effectivePreset: LayoutPreset {
         if let customSlots, !customSlots.isEmpty {
@@ -385,7 +387,7 @@ struct SavedWorkspace: Identifiable, Codable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, presetId, customSlots, slotApps, gap, createNewDesktop, spaceBehavior, openNewWindowIfRunning, mode, autoLockLayout, targetDisplayName, savedFrame, resources
+        case id, name, presetId, customSlots, slotApps, gap, createNewDesktop, spaceBehavior, openNewWindowIfRunning, mode, autoLockLayout, targetDisplayName, savedFrame, resources, focusCurtainEnabled, showAssistiveHUD
     }
 
     init(
@@ -401,7 +403,9 @@ struct SavedWorkspace: Identifiable, Codable, Hashable {
         autoLockLayout: Bool = false,
         targetDisplayName: String? = nil,
         savedFrame: CodableRect? = nil,
-        resources: [WorkspaceResource] = []
+        resources: [WorkspaceResource] = [],
+        focusCurtainEnabled: Bool = false,
+        showAssistiveHUD: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -416,6 +420,8 @@ struct SavedWorkspace: Identifiable, Codable, Hashable {
         self.targetDisplayName = targetDisplayName
         self.savedFrame = savedFrame
         self.resources = resources
+        self.focusCurtainEnabled = focusCurtainEnabled
+        self.showAssistiveHUD = showAssistiveHUD
     }
 
     init(from decoder: Decoder) throws {
@@ -438,6 +444,8 @@ struct SavedWorkspace: Identifiable, Codable, Hashable {
         targetDisplayName = try c.decodeIfPresent(String.self, forKey: .targetDisplayName)
         savedFrame = try c.decodeIfPresent(CodableRect.self, forKey: .savedFrame)
         resources = try c.decodeIfPresent([WorkspaceResource].self, forKey: .resources) ?? []
+        focusCurtainEnabled = try c.decodeIfPresent(Bool.self, forKey: .focusCurtainEnabled) ?? false
+        showAssistiveHUD = try c.decodeIfPresent(Bool.self, forKey: .showAssistiveHUD) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -455,5 +463,7 @@ struct SavedWorkspace: Identifiable, Codable, Hashable {
         try c.encodeIfPresent(targetDisplayName, forKey: .targetDisplayName)
         try c.encodeIfPresent(savedFrame, forKey: .savedFrame)
         try c.encode(resources, forKey: .resources)
+        try c.encode(focusCurtainEnabled, forKey: .focusCurtainEnabled)
+        try c.encode(showAssistiveHUD, forKey: .showAssistiveHUD)
     }
 }

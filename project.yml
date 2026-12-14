@@ -5,8 +5,8 @@ options:
     macOS: "14.0"
 settings:
   base:
-    MARKETING_VERSION: "1.6.0"
-    CURRENT_PROJECT_VERSION: "16"
+    MARKETING_VERSION: "1.7.0"
+    CURRENT_PROJECT_VERSION: "17"
     PRODUCT_NAME: DesktopWorkspace
     SWIFT_VERSION: "5.9"
 targets:

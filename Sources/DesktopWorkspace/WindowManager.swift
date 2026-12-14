@@ -14,6 +14,8 @@ struct ActiveWorkspaceSession {
     var screen: NSScreen
     var trackedSlotWindows: [Int: AXUIElement]
     var frameController: WorkspaceFrameController?
+    var focusCurtain: FocusCurtainController?
+    var assistiveHUD: AccessibilityHUDController?
     var autoLockTask: Task<Void, Never>?
     var onFrameSaved: ((CGRect) -> Void)?
 }
@@ -92,6 +94,8 @@ final class WindowManager: ObservableObject {
         if let removed = activeSessions.removeValue(forKey: workspaceId) {
             removed.autoLockTask?.cancel()
             removed.frameController?.close()
+            removed.focusCurtain?.close()
+            removed.assistiveHUD?.close()
             if closeWindows {
                 for (_, win) in removed.trackedSlotWindows where isWindowAlive(win) {
                     var closeBtnRef: CFTypeRef?
@@ -145,6 +149,12 @@ final class WindowManager: ObservableObject {
             session.autoLockTask = makeAutoLockTask(for: updated.id)
         }
         activeSessions[updated.id] = session
+
+        if old.focusCurtainEnabled != updated.focusCurtainEnabled ||
+            old.showAssistiveHUD != updated.showAssistiveHUD ||
+            old.name != updated.name {
+            syncAssistiveOverlays(for: updated.id)
+        }
 
         if old.gap != updated.gap ||
             old.presetId != updated.presetId ||
@@ -212,6 +222,20 @@ final class WindowManager: ObservableObject {
     private func setStatus(_ message: String, severity: StatusSeverity = .info) {
         statusMessage = message
         statusSeverity = severity
+        if severity != .info {
+            announceAccessibility(message)
+        }
+    }
+
+    private func announceAccessibility(_ message: String) {
+        NSAccessibility.post(
+            element: NSApp as Any,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: message,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue
+            ]
+        )
     }
 
     func requestAccessibilityPermission(openSettingsImmediately: Bool = true) {
@@ -275,6 +299,8 @@ final class WindowManager: ObservableObject {
         if let existing = activeSessions.removeValue(forKey: workspace.id) {
             existing.autoLockTask?.cancel()
             existing.frameController?.close()
+            existing.focusCurtain?.close()
+            existing.assistiveHUD?.close()
         }
         activeWorkspaceIds = Set(activeSessions.keys)
         setStatus("Preparing workspace “\(workspace.name)”…", severity: .info)
@@ -359,6 +385,7 @@ final class WindowManager: ObservableObject {
         activeSessions[workspace.id] = session
         activeWorkspaceIds = Set(activeSessions.keys)
         lastActiveWorkspaceId = workspace.id
+        syncAssistiveOverlays(for: workspace.id)
         persistActiveSessions()
 
         if failedApps.isEmpty {
@@ -1052,6 +1079,8 @@ final class WindowManager: ObservableObject {
             guard let self else { return }
             if let removed = self.activeSessions.removeValue(forKey: wsId) {
                 removed.autoLockTask?.cancel()
+                removed.focusCurtain?.close()
+                removed.assistiveHUD?.close()
                 self.setStatus("Closed frame for “\(removed.workspace.name)” (member windows remain open).", severity: .info)
             }
             self.overflowWarnings.removeValue(forKey: wsId)
@@ -1218,8 +1247,71 @@ final class WindowManager: ObservableObject {
         if restoredCount > 0 {
             activeWorkspaceIds = Set(activeSessions.keys)
             lastActiveWorkspaceId = activeSessions.keys.first
+            for wsId in activeSessions.keys {
+                syncAssistiveOverlays(for: wsId)
+            }
             persistActiveSessions()
             setStatus("Re-attached \(restoredCount) active workspace session(s).", severity: .info)
         }
+    }
+
+    // MARK: - Assistive Focus Curtain & HUD
+
+    func syncAssistiveOverlays(for workspaceId: UUID) {
+        guard var session = activeSessions[workspaceId] else { return }
+        let ws = session.workspace
+
+        if ws.focusCurtainEnabled {
+            let curtain = session.focusCurtain ?? FocusCurtainController()
+            curtain.show(on: session.screen)
+            session.focusCurtain = curtain
+            raiseTrackedWindows(for: workspaceId)
+        } else {
+            session.focusCurtain?.close()
+            session.focusCurtain = nil
+        }
+
+        if ws.showAssistiveHUD {
+            let hud = session.assistiveHUD ?? AccessibilityHUDController(
+                workspaceName: ws.name,
+                isCurtainEnabled: ws.focusCurtainEnabled
+            )
+            hud.workspaceName = ws.name
+            hud.isCurtainEnabled = ws.focusCurtainEnabled
+            hud.onFocus = { [weak self] in
+                self?.focusWorkspace(id: workspaceId)
+            }
+            hud.onRealign = { [weak self] in
+                Task { @MainActor in
+                    await self?.realignWorkspace(id: workspaceId)
+                }
+            }
+            hud.onToggleCurtain = { [weak self] in
+                guard let self, var s = self.activeSessions[workspaceId] else { return }
+                s.workspace.focusCurtainEnabled.toggle()
+                self.activeSessions[workspaceId] = s
+                self.syncAssistiveOverlays(for: workspaceId)
+                self.announceAccessibility(
+                    s.workspace.focusCurtainEnabled ? "Focus Curtain enabled." : "Focus Curtain disabled."
+                )
+            }
+            hud.onStopTracking = { [weak self] in
+                self?.stopWorkspace(id: workspaceId, closeWindows: false)
+            }
+            hud.onDismissHUD = { [weak self] in
+                guard let self, var s = self.activeSessions[workspaceId] else { return }
+                s.workspace.showAssistiveHUD = false
+                s.assistiveHUD?.close()
+                s.assistiveHUD = nil
+                self.activeSessions[workspaceId] = s
+            }
+            hud.show(on: session.screen)
+            session.assistiveHUD = hud
+        } else {
+            session.assistiveHUD?.close()
+            session.assistiveHUD = nil
+        }
+
+        activeSessions[workspaceId] = session
     }
 }

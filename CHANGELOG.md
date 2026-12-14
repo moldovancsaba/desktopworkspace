@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.7.0] - 2026-12-14
+### Added (Assistive Accessibility Suite)
+- **Focus Curtain (Screen Dimmer):** Added per-workspace **Focus Curtain** (`focusCurtainEnabled`) via `FocusCurtainController`, dimming background desktop clutter behind active workspace windows to reduce visual distractions and cognitive overload without blocking mouse clicks.
+- **Large-Target Assistive HUD:** Added per-workspace **Assistive HUD** (`showAssistiveHUD`) via `AccessibilityHUDController`, providing oversized, high-contrast, VoiceOver-labeled controls for one-click Focus, Re-Align, Focus Curtain toggling, and Stop Tracking without fine-motor window dragging.
+- **VoiceOver Announcements & Reduce Motion:** Added `NSAccessibility` `.announcementRequested` announcements for workspace state changes and respected `NSWorkspace.shared.accessibilityDisplayShouldReduceMotion` in Framed Group animations.
+
 ## [1.6.0] - 2026-12-02
 ### Fixed & Hardened (Production Lock-Down)
 - **Background Lifecycle:** Disabled `NSSupportsAutomaticTermination` in `Info.plist` so macOS never silently terminates the app when the main window closes (preserving `MenuBarExtra`, global hotkeys, Framed Groups, and Auto-Lock).

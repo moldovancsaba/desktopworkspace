@@ -39,6 +39,8 @@ final class DesktopWorkspaceTests: XCTestCase {
         XCTAssertEqual(decoded.presetId, "2-columns")
         XCTAssertEqual(decoded.spaceBehavior, .currentDesktop)
         XCTAssertFalse(decoded.openNewWindowIfRunning)
+        XCTAssertFalse(decoded.focusCurtainEnabled)
+        XCTAssertFalse(decoded.showAssistiveHUD)
         XCTAssertTrue(decoded.resources.isEmpty)
         XCTAssertNil(decoded.customSlots)
     }

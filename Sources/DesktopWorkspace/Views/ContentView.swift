@@ -599,7 +599,14 @@ struct ContentView: View {
                                         .foregroundStyle(.secondary)
                                         .frame(width: 36, alignment: .leading)
                                 }
-                                Color.clear.frame(height: 1)
+                                HStack(spacing: 16) {
+                                    Toggle("Focus Curtain", isOn: workspace.focusCurtainEnabled)
+                                        .help("Dims background desktop clutter behind this workspace to aid visual focus")
+                                        .accessibilityHint("Reduces visual distractions behind active workspace windows")
+                                    Toggle("Assistive HUD", isOn: workspace.showAssistiveHUD)
+                                        .help("Shows a large-target, high-contrast floating bar for one-click focus and re-alignment")
+                                        .accessibilityHint("Displays large accessible controls for switching and aligning windows")
+                                }
                             }
                         }
                     }
