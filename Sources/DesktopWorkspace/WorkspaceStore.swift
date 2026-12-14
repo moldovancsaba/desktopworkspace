@@ -28,8 +28,12 @@ final class WorkspaceStore: ObservableObject {
     @Published var isLoadingApps: Bool = false
 
     private let saveURL: URL
+    private let iconCache = NSCache<NSString, NSImage>()
+    private let saveQueue = DispatchQueue(label: "com.moldovancsaba.DesktopWorkspace.store", qos: .utility)
+    private var pendingSaveWorkItem: DispatchWorkItem?
 
-    init(saveURL: URL? = nil, loadAppsOnInit: Bool = true) {
+    init(saveURL: URL? = nil, loadAppsOnInit: Bool = false) {
+        iconCache.countLimit = 128
         if let saveURL {
             self.saveURL = saveURL
             try? FileManager.default.createDirectory(at: saveURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -44,6 +48,11 @@ final class WorkspaceStore: ObservableObject {
         if loadAppsOnInit {
             loadInstalledApps()
         }
+    }
+
+    func loadInstalledAppsIfNeeded() {
+        guard installedApps.isEmpty, !isLoadingApps else { return }
+        loadInstalledApps()
     }
 
     var selectedWorkspace: SavedWorkspace? {
@@ -93,13 +102,30 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func icon(for assignment: AppAssignment) -> NSImage {
+        let cacheKey = (assignment.bundleIdentifier.isEmpty ? assignment.path : assignment.bundleIdentifier) as NSString
+        if let cached = iconCache.object(forKey: cacheKey) {
+            return cached
+        }
+        let rawIcon: NSImage
         if FileManager.default.fileExists(atPath: assignment.path) {
-            return NSWorkspace.shared.icon(forFile: assignment.path)
+            rawIcon = NSWorkspace.shared.icon(forFile: assignment.path)
+        } else if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: assignment.bundleIdentifier) {
+            rawIcon = NSWorkspace.shared.icon(forFile: url.path)
+        } else {
+            rawIcon = NSWorkspace.shared.icon(for: .applicationBundle)
         }
-        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: assignment.bundleIdentifier) {
-            return NSWorkspace.shared.icon(forFile: url.path)
-        }
-        return NSWorkspace.shared.icon(for: .applicationBundle)
+        let sized = Self.downsampleIcon(rawIcon, size: 32)
+        iconCache.setObject(sized, forKey: cacheKey)
+        return sized
+    }
+
+    private static func downsampleIcon(_ image: NSImage, size: CGFloat) -> NSImage {
+        let targetSize = NSSize(width: size, height: size)
+        let resized = NSImage(size: targetSize)
+        resized.lockFocus()
+        image.draw(in: NSRect(origin: .zero, size: targetSize), from: .zero, operation: .copy, fraction: 1.0)
+        resized.unlockFocus()
+        return resized
     }
 
     func updateSavedFrame(_ rect: CGRect, for workspaceId: UUID) {
@@ -109,11 +135,22 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func saveWorkspaces() {
+        pendingSaveWorkItem?.cancel()
+        let snapshot = workspaces
+        let url = saveURL
+        let item = DispatchWorkItem {
+            Self.writeWorkspaces(snapshot, to: url)
+        }
+        pendingSaveWorkItem = item
+        saveQueue.asyncAfter(deadline: .now() + 0.25, execute: item)
+    }
+
+    private static func writeWorkspaces(_ snapshot: [SavedWorkspace], to url: URL) {
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(workspaces)
-            try data.write(to: saveURL, options: .atomic)
+            let data = try encoder.encode(snapshot)
+            try data.write(to: url, options: .atomic)
         } catch {
             storeLogger.error("Failed to save workspaces: \(error.localizedDescription, privacy: .public)")
         }

@@ -9,6 +9,12 @@ enum StatusSeverity {
     case info, success, warning, error
 }
 
+@MainActor
+final class StatusBannerModel: ObservableObject {
+    @Published var message: String?
+    @Published var severity: StatusSeverity = .info
+}
+
 struct ActiveWorkspaceSession {
     var workspace: SavedWorkspace
     var screen: NSScreen
@@ -16,7 +22,7 @@ struct ActiveWorkspaceSession {
     var frameController: WorkspaceFrameController?
     var focusCurtain: FocusCurtainController?
     var assistiveHUD: AccessibilityHUDController?
-    var autoLockTask: Task<Void, Never>?
+    var autoLockObserver: AutoLockObserver?
     var onFrameSaved: ((CGRect) -> Void)?
 }
 
@@ -24,14 +30,26 @@ struct ActiveWorkspaceSession {
 final class WindowManager: ObservableObject {
     @Published var isAccessibilityGranted: Bool = AXIsProcessTrusted()
     @Published var isLaunching: Bool = false
-    @Published var statusMessage: String?
-    @Published var statusSeverity: StatusSeverity = .info
     @Published var activeWorkspaceIds: Set<UUID> = []
     @Published var lastActiveWorkspaceId: UUID?
     @Published var overflowWarnings: [UUID: [Int: CGSize]] = [:]
 
+    let statusBanner = StatusBannerModel()
+
+    var statusMessage: String? {
+        get { statusBanner.message }
+        set { statusBanner.message = newValue }
+    }
+
+    var statusSeverity: StatusSeverity {
+        get { statusBanner.severity }
+        set { statusBanner.severity = newValue }
+    }
+
     private var activeObserver: NSObjectProtocol?
     private var didPromptAccessibilityThisSession = false
+    private let sessionPersistQueue = DispatchQueue(label: "com.moldovancsaba.DesktopWorkspace.sessions", qos: .utility)
+    private var pendingPersistWorkItem: DispatchWorkItem?
 
     private var activeSessions: [UUID: ActiveWorkspaceSession] = [:]
 
@@ -92,7 +110,7 @@ final class WindowManager: ObservableObject {
 
     func stopWorkspace(id workspaceId: UUID, closeWindows: Bool = true) {
         if let removed = activeSessions.removeValue(forKey: workspaceId) {
-            removed.autoLockTask?.cancel()
+            removed.autoLockObserver?.stop()
             removed.frameController?.close()
             removed.focusCurtain?.close()
             removed.assistiveHUD?.close()
@@ -144,9 +162,9 @@ final class WindowManager: ObservableObject {
         }
 
         if old.autoLockLayout != updated.autoLockLayout {
-            session.autoLockTask?.cancel()
+            session.autoLockObserver?.stop()
             activeSessions[updated.id] = session
-            session.autoLockTask = makeAutoLockTask(for: updated.id)
+            session.autoLockObserver = makeAutoLockObserver(for: updated.id)
         }
         activeSessions[updated.id] = session
 
@@ -297,7 +315,7 @@ final class WindowManager: ObservableObject {
 
         isLaunching = true
         if let existing = activeSessions.removeValue(forKey: workspace.id) {
-            existing.autoLockTask?.cancel()
+            existing.autoLockObserver?.stop()
             existing.frameController?.close()
             existing.focusCurtain?.close()
             existing.assistiveHUD?.close()
@@ -339,6 +357,26 @@ final class WindowManager: ObservableObject {
             desktopNote += resourceNote
         }
 
+        // Pre-launch any non-running apps concurrently so cold launches don't serialize
+        let notRunningBundles = Dictionary(
+            assignedSlots.compactMap { (_, assignment) -> (String, AppAssignment)? in
+                guard NSRunningApplication.runningApplications(withBundleIdentifier: assignment.bundleIdentifier).isEmpty else { return nil }
+                return (assignment.bundleIdentifier, assignment)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        if !notRunningBundles.isEmpty {
+            setStatus("Launching \(notRunningBundles.count) app(s)…", severity: .info)
+            await withTaskGroup(of: Void.self) { group in
+                for assignment in notRunningBundles.values {
+                    group.addTask {
+                        _ = await self.launchAppBundle(assignment)
+                    }
+                }
+            }
+        }
+
+        let cgBoundsSnapshot = allCGWindowBounds()
         var usedElements: [AXUIElement] = []
         var slotWindows: [Int: AXUIElement] = [:]
         var arrangedCount = 0
@@ -347,7 +385,7 @@ final class WindowManager: ObservableObject {
         let containerBounds = frameContainerAXRect ?? screenAXBounds(screen)
 
         for (slot, assignment) in assignedSlots {
-            setStatus("Opening \(assignment.name)…", severity: .info)
+            setStatus("Arranging \(assignment.name)…", severity: .info)
             let targetRect: CGRect
             if let container = frameContainerAXRect {
                 targetRect = slot.rect.accessibilityRect(inAXContainer: container, gap: workspace.gap)
@@ -358,7 +396,8 @@ final class WindowManager: ObservableObject {
             if let window = await openOrFindWindow(
                 for: assignment,
                 openNewWindowIfRunning: workspace.openNewWindowIfRunning,
-                excludingElements: usedElements
+                excludingElements: usedElements,
+                cgBoundsSnapshot: cgBoundsSnapshot
             ) {
                 usedElements.append(window)
                 slotWindows[slot.id] = window
@@ -378,10 +417,11 @@ final class WindowManager: ObservableObject {
             screen: screen,
             trackedSlotWindows: slotWindows,
             frameController: newFrameController,
-            autoLockTask: nil,
+            autoLockObserver: nil,
             onFrameSaved: onFrameSaved
         )
-        session.autoLockTask = makeAutoLockTask(for: workspace.id)
+        activeSessions[workspace.id] = session
+        session.autoLockObserver = makeAutoLockObserver(for: workspace.id)
         activeSessions[workspace.id] = session
         activeWorkspaceIds = Set(activeSessions.keys)
         lastActiveWorkspaceId = workspace.id
@@ -435,6 +475,7 @@ final class WindowManager: ObservableObject {
             usedElements.append(win)
         }
 
+        let cgBoundsSnapshot = allCGWindowBounds()
         var alignedCount = 0
         var slotOverflows: [Int: CGSize] = [:]
         var reopenedWindows: [Int: AXUIElement] = [:]
@@ -448,20 +489,21 @@ final class WindowManager: ObservableObject {
             }
 
             if let existing = session.trackedSlotWindows[slot.id], isWindowAlive(existing) {
-                if let clampedSize = applyFrame(targetRect, to: existing, containerBounds: containerBounds) {
+                if let clampedSize = applyFrame(targetRect, to: existing, containerBounds: containerBounds, raiseWindow: false) {
                     slotOverflows[slot.id] = clampedSize
                 }
                 alignedCount += 1
             } else if let reopened = await openOrFindWindow(
                 for: assignment,
                 openNewWindowIfRunning: ws.openNewWindowIfRunning,
-                excludingElements: usedElements
+                excludingElements: usedElements,
+                cgBoundsSnapshot: cgBoundsSnapshot
             ) {
                 // Abort if the workspace was stopped while awaiting openOrFindWindow
                 guard activeSessions[workspaceId] != nil else { return }
                 usedElements.append(reopened)
                 reopenedWindows[slot.id] = reopened
-                if let clampedSize = applyFrame(targetRect, to: reopened, containerBounds: containerBounds) {
+                if let clampedSize = applyFrame(targetRect, to: reopened, containerBounds: containerBounds, raiseWindow: false) {
                     slotOverflows[slot.id] = clampedSize
                 }
                 alignedCount += 1
@@ -475,6 +517,11 @@ final class WindowManager: ObservableObject {
         }
         overflowWarnings[workspaceId] = slotOverflows.isEmpty ? nil : slotOverflows
         activeSessions[workspaceId] = liveSession
+        if liveSession.workspace.autoLockLayout && !reopenedWindows.isEmpty {
+            liveSession.autoLockObserver?.stop()
+            liveSession.autoLockObserver = makeAutoLockObserver(for: workspaceId)
+            activeSessions[workspaceId] = liveSession
+        }
         persistActiveSessions()
         raiseTrackedWindows(for: workspaceId)
         setStatus("Re-aligned \(alignedCount) windows for “\(liveSession.workspace.name)”.", severity: .success)
@@ -531,70 +578,70 @@ final class WindowManager: ObservableObject {
         return isMin
     }
 
-    private func makeAutoLockTask(for workspaceId: UUID) -> Task<Void, Never>? {
+    private func makeAutoLockObserver(for workspaceId: UUID) -> AutoLockObserver? {
         guard let session = activeSessions[workspaceId], session.workspace.autoLockLayout else {
             return nil
         }
+        let pids = session.trackedSlotWindows.values.map { pidForElement($0) }
+        return AutoLockObserver(pids: pids) { [weak self] in
+            self?.enforceAutoLock(for: workspaceId)
+        }
+    }
 
-        return Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                guard let self, !Task.isCancelled else { break }
-                if !AXIsProcessTrusted() {
-                    self.isAccessibilityGranted = false
-                    self.setStatus("Accessibility permission was revoked.", severity: .error)
-                    break
-                }
-                guard let session = self.activeSessions[workspaceId], session.workspace.autoLockLayout else { break }
-                if session.frameController?.isDockedToSidebar == true { continue }
+    private func enforceAutoLock(for workspaceId: UUID) {
+        if !AXIsProcessTrusted() {
+            isAccessibilityGranted = false
+            setStatus("Accessibility permission was revoked.", severity: .error)
+            return
+        }
+        guard let session = activeSessions[workspaceId], session.workspace.autoLockLayout else { return }
+        if session.frameController?.isDockedToSidebar == true { return }
 
-                let ws = session.workspace
-                let containerAX: CGRect? = session.frameController?.currentContentAXRect()
-                let screen = session.screen
-                let containerBounds = containerAX ?? self.screenAXBounds(screen)
+        let ws = session.workspace
+        let containerAX: CGRect? = session.frameController?.currentContentAXRect()
+        let screen = session.screen
+        let containerBounds = containerAX ?? screenAXBounds(screen)
 
-                for slot in ws.preset.slots {
-                    guard let win = session.trackedSlotWindows[slot.id] else { continue }
-                    if self.isWindowMinimized(win) || self.isWindowFullScreen(win) { continue }
-                    let expected: CGRect
-                    if let containerAX {
-                        expected = slot.rect.accessibilityRect(inAXContainer: containerAX, gap: ws.gap)
-                    } else {
-                        expected = slot.rect.accessibilityRect(in: screen, gap: ws.gap)
-                    }
+        for slot in ws.preset.slots {
+            guard let win = session.trackedSlotWindows[slot.id] else { continue }
+            if isWindowMinimized(win) || isWindowFullScreen(win) { continue }
+            let expected: CGRect
+            if let containerAX {
+                expected = slot.rect.accessibilityRect(inAXContainer: containerAX, gap: ws.gap)
+            } else {
+                expected = slot.rect.accessibilityRect(in: screen, gap: ws.gap)
+            }
 
-                    // Account for any known minimum-size constraint so Auto-Lock never loops infinitely
-                    var effectiveRect = expected
-                    if let minSize = self.overflowWarnings[workspaceId]?[slot.id] {
-                        let w = max(expected.width, minSize.width)
-                        let h = max(expected.height, minSize.height)
-                        let x = max(containerBounds.minX, min(expected.origin.x, containerBounds.maxX - w))
-                        let y = max(containerBounds.minY, min(expected.origin.y, containerBounds.maxY - h))
-                        effectiveRect = CGRect(x: x, y: y, width: w, height: h)
-                    }
+            // Account for any known minimum-size constraint so Auto-Lock never loops infinitely
+            var effectiveRect = expected
+            if let minSize = overflowWarnings[workspaceId]?[slot.id] {
+                let w = max(expected.width, minSize.width)
+                let h = max(expected.height, minSize.height)
+                let x = max(containerBounds.minX, min(expected.origin.x, containerBounds.maxX - w))
+                let y = max(containerBounds.minY, min(expected.origin.y, containerBounds.maxY - h))
+                effectiveRect = CGRect(x: x, y: y, width: w, height: h)
+            }
 
-                    if let curPos = self.pointAttribute(win, kAXPositionAttribute),
-                       let curSize = self.sizeAttribute(win, kAXSizeAttribute) {
-                        let drifted = abs(curPos.x - effectiveRect.origin.x) > 8 ||
-                            abs(curPos.y - effectiveRect.origin.y) > 8 ||
-                            abs(curSize.width - effectiveRect.width) > 8 ||
-                            abs(curSize.height - effectiveRect.height) > 8
-                        if drifted {
-                            if let clamped = self.applyFrame(expected, to: win, containerBounds: containerBounds, raiseWindow: false) {
-                                self.overflowWarnings[workspaceId, default: [:]][slot.id] = clamped
-                            }
-                        }
-                    } else if var liveSession = self.activeSessions[workspaceId] {
-                        // Prune closed/dead window and stale overflow warning
-                        liveSession.trackedSlotWindows.removeValue(forKey: slot.id)
-                        self.activeSessions[workspaceId] = liveSession
-                        self.overflowWarnings[workspaceId]?.removeValue(forKey: slot.id)
-                        if self.overflowWarnings[workspaceId]?.isEmpty == true {
-                            self.overflowWarnings.removeValue(forKey: workspaceId)
-                        }
-                        self.persistActiveSessions()
+            if let curPos = pointAttribute(win, kAXPositionAttribute),
+               let curSize = sizeAttribute(win, kAXSizeAttribute) {
+                let drifted = abs(curPos.x - effectiveRect.origin.x) > 8 ||
+                    abs(curPos.y - effectiveRect.origin.y) > 8 ||
+                    abs(curSize.width - effectiveRect.width) > 8 ||
+                    abs(curSize.height - effectiveRect.height) > 8
+                if drifted {
+                    if let clamped = applyFrame(expected, to: win, containerBounds: containerBounds, raiseWindow: false) {
+                        overflowWarnings[workspaceId, default: [:]][slot.id] = clamped
                     }
                 }
+            } else if var liveSession = activeSessions[workspaceId] {
+                // Prune closed/dead window and stale overflow warning
+                liveSession.trackedSlotWindows.removeValue(forKey: slot.id)
+                activeSessions[workspaceId] = liveSession
+                overflowWarnings[workspaceId]?.removeValue(forKey: slot.id)
+                if overflowWarnings[workspaceId]?.isEmpty == true {
+                    overflowWarnings.removeValue(forKey: workspaceId)
+                }
+                persistActiveSessions()
             }
         }
     }
@@ -699,7 +746,8 @@ final class WindowManager: ObservableObject {
     private func openOrFindWindow(
         for assignment: AppAssignment,
         openNewWindowIfRunning: Bool,
-        excludingElements: [AXUIElement]
+        excludingElements: [AXUIElement],
+        cgBoundsSnapshot: [Int: CGRect] = [:]
     ) async -> AXUIElement? {
         let existingRunning = NSRunningApplication.runningApplications(withBundleIdentifier: assignment.bundleIdentifier).first
 
@@ -711,7 +759,7 @@ final class WindowManager: ObservableObject {
             // Match unused windows using stable CFEqual AXUIElement identity
             let unused = existingWindows.filter { !containsElement($0, in: excludingElements) }
             if let winNum = assignment.preferredWindowNumber,
-               let cgBounds = cgWindowBounds(windowNumber: winNum) {
+               let cgBounds = cgBoundsSnapshot[winNum] {
                 var bestWindow: AXUIElement?
                 var bestDistance = Double.greatestFiniteMagnitude
                 for candidate in unused {
@@ -893,8 +941,8 @@ final class WindowManager: ObservableObject {
             }
         }
 
-        // Re-apply position after size change / overflow clamping
-        if let posVal = AXValueCreate(.cgPoint, &origin) {
+        // Re-apply position only if overflow clamping shifted the origin
+        if origin != rect.origin, let posVal = AXValueCreate(.cgPoint, &origin) {
             AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, posVal)
         }
 
@@ -937,19 +985,20 @@ final class WindowManager: ObservableObject {
         }
     }
 
-    private func cgWindowBounds(windowNumber: Int) -> CGRect? {
+    private func allCGWindowBounds() -> [Int: CGRect] {
         guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return nil
+            return [:]
         }
+        var result: [Int: CGRect] = [:]
         for info in list {
-            if let num = info[kCGWindowNumber as String] as? Int, num == windowNumber,
+            if let num = info[kCGWindowNumber as String] as? Int,
                let b = info[kCGWindowBounds as String] as? [String: Any],
                let x = b["X"] as? Double, let y = b["Y"] as? Double,
                let w = b["Width"] as? Double, let h = b["Height"] as? Double {
-                return CGRect(x: x, y: y, width: w, height: h)
+                result[num] = CGRect(x: x, y: y, width: w, height: h)
             }
         }
-        return nil
+        return result
     }
 
     private func windowIdentityKey(_ window: AXUIElement, pid: pid_t) -> String {
@@ -1078,7 +1127,7 @@ final class WindowManager: ObservableObject {
         controller.onClosed = { [weak self] in
             guard let self else { return }
             if let removed = self.activeSessions.removeValue(forKey: wsId) {
-                removed.autoLockTask?.cancel()
+                removed.autoLockObserver?.stop()
                 removed.focusCurtain?.close()
                 removed.assistiveHUD?.close()
                 self.setStatus("Closed frame for “\(removed.workspace.name)” (member windows remain open).", severity: .info)
@@ -1173,12 +1222,18 @@ final class WindowManager: ObservableObject {
             )
         }
 
-        do {
-            let data = try JSONEncoder().encode(snapshots)
-            try data.write(to: activeSessionsURL, options: .atomic)
-        } catch {
-            wmLogger.error("Failed to persist active sessions: \(error.localizedDescription, privacy: .public)")
+        pendingPersistWorkItem?.cancel()
+        let url = activeSessionsURL
+        let item = DispatchWorkItem {
+            do {
+                let data = try JSONEncoder().encode(snapshots)
+                try data.write(to: url, options: .atomic)
+            } catch {
+                wmLogger.error("Failed to persist active sessions: \(error.localizedDescription, privacy: .public)")
+            }
         }
+        pendingPersistWorkItem = item
+        sessionPersistQueue.asyncAfter(deadline: .now() + 0.25, execute: item)
     }
 
     func restoreActiveSessions(workspaces: [SavedWorkspace], onFrameSaved: ((UUID, CGRect) -> Void)? = nil) {
@@ -1236,10 +1291,11 @@ final class WindowManager: ObservableObject {
                 screen: screen,
                 trackedSlotWindows: slotWindows,
                 frameController: frameController,
-                autoLockTask: nil,
+                autoLockObserver: nil,
                 onFrameSaved: { rect in onFrameSaved?(ws.id, rect) }
             )
-            session.autoLockTask = makeAutoLockTask(for: ws.id)
+            activeSessions[ws.id] = session
+            session.autoLockObserver = makeAutoLockObserver(for: ws.id)
             activeSessions[ws.id] = session
             restoredCount += 1
         }

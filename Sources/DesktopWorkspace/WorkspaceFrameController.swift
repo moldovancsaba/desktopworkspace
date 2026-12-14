@@ -15,6 +15,8 @@ final class WorkspaceFrameController: NSObject, ObservableObject, NSWindowDelega
     private var savedExpandedFrame: CGRect?
     private var savedPreMaximizeFrame: CGRect?
     private var pendingSyncWorkItem: DispatchWorkItem?
+    private var pendingSaveWorkItem: DispatchWorkItem?
+    private var lastHitTestTime: CFTimeInterval = 0
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
 
@@ -107,6 +109,7 @@ final class WorkspaceFrameController: NSObject, ObservableObject, NSWindowDelega
 
     func close() {
         pendingSyncWorkItem?.cancel()
+        pendingSaveWorkItem?.cancel()
         removeMouseMonitors()
         window?.delegate = nil
         window?.close()
@@ -213,11 +216,20 @@ final class WorkspaceFrameController: NSObject, ObservableObject, NSWindowDelega
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.window != nil, !self.isDockedToSidebar else { return }
+                let now = CACurrentMediaTime()
+                guard now - self.lastHitTestTime >= 0.033 else { return }
+                self.lastHitTestTime = now
                 self.updateMouseHitTesting(at: NSEvent.mouseLocation)
             }
         }
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
-            self?.updateMouseHitTesting(at: NSEvent.mouseLocation)
+            if let self, !self.isDockedToSidebar {
+                let now = CACurrentMediaTime()
+                if now - self.lastHitTestTime >= 0.033 {
+                    self.lastHitTestTime = now
+                    self.updateMouseHitTesting(at: NSEvent.mouseLocation)
+                }
+            }
             return event
         }
     }
@@ -297,9 +309,16 @@ final class WorkspaceFrameController: NSObject, ObservableObject, NSWindowDelega
 
     func windowWillClose(_ notification: Notification) {
         pendingSyncWorkItem?.cancel()
+        pendingSaveWorkItem?.cancel()
         removeMouseMonitors()
         window = nil
         onClosed?()
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        guard let win = window, !isMaximized, !isDockedToSidebar else { return }
+        pendingSaveWorkItem?.cancel()
+        onFrameSaved?(win.frame)
     }
 
     private func scheduleSync() {
@@ -316,14 +335,19 @@ final class WorkspaceFrameController: NSObject, ObservableObject, NSWindowDelega
                     }
                 }
             }
-            if !self.isMaximized && !self.isDockedToSidebar {
-                self.onFrameSaved?(win.frame)
-            }
             self.onContentRectChanged?(rect)
             self.onRaiseMemberWindows?()
         }
         pendingSyncWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: item)
+
+        pendingSaveWorkItem?.cancel()
+        let saveItem = DispatchWorkItem { [weak self] in
+            guard let self, let win = self.window, !self.isMaximized, !self.isDockedToSidebar else { return }
+            self.onFrameSaved?(win.frame)
+        }
+        pendingSaveWorkItem = saveItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: saveItem)
     }
 }
 

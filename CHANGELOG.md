@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.0] - 2026-12-14
+### Performance & Snappiness
+- **Event-Driven `AXObserver` Auto-Lock:** Replaced the 1.2s background AX polling loop with `AutoLockObserver` (`AXObserverCreate` watching `kAXMovedNotification`, `kAXResizedNotification`, and `kAXUIElementDestroyedNotification`), reducing idle Auto-Lock CPU to ~0%.
+- **Parallel App Launching & Single `CGWindowList` Snapshot:** `launchWorkspace` now launches non-running apps concurrently via `withTaskGroup`, snapshots `CGWindowListCopyWindowInfo` once per launch/re-align, and trims redundant `kAXPositionAttribute` / `kAXRaiseAction` AX IPC calls.
+- **Icon Cache & Lazy App Scanning:** Added a 32×32 `NSCache` in `WorkspaceStore.icon(for:)` and deferred `loadInstalledApps()` until the App Picker sheet is opened.
+- **Isolated `StatusBannerModel` & Debounced Persistence:** Moved `statusMessage` / `statusSeverity` into `StatusBannerModel` so per-slot launch updates don't redraw `InteractiveLayoutCanvas` or `MenuBarExtra`; debounced `saveWorkspaces()` and `persistActiveSessions()` onto background serial queues; throttled Framed Group mouse hit-testing (~30Hz) and deferred `onFrameSaved` to drag/resize end.
+
 ## [1.7.0] - 2026-12-14
 ### Added (Assistive Accessibility Suite)
 - **Focus Curtain (Screen Dimmer):** Added per-workspace **Focus Curtain** (`focusCurtainEnabled`) via `FocusCurtainController`, dimming background desktop clutter behind active workspace windows to reduce visual distractions and cognitive overload without blocking mouse clicks.

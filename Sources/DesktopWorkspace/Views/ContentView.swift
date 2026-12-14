@@ -34,7 +34,7 @@ struct ContentView: View {
                 }
             }
             while !windowManager.isAccessibilityGranted && !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
                 windowManager.refreshAccessibilityStatus()
             }
         }
@@ -58,6 +58,9 @@ struct ContentView: View {
                     runningWindowsProvider: { store.loadRunningWindows() }
                 ) { assignment in
                     workspaceBinding.wrappedValue.slotApps[slot.id] = assignment
+                }
+                .onAppear {
+                    store.loadInstalledAppsIfNeeded()
                 }
             }
         }
@@ -693,19 +696,7 @@ struct ContentView: View {
                 .padding(16)
             }
 
-            if let status = windowManager.statusMessage {
-                Divider()
-                HStack(spacing: 8) {
-                    statusIcon(for: windowManager.statusSeverity)
-                    Text(status)
-                        .font(.caption)
-                        .foregroundStyle(statusColor(for: windowManager.statusSeverity))
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(Color(nsColor: .windowBackgroundColor))
-            }
+            StatusBannerView(banner: windowManager.statusBanner)
         }
         .onChange(of: ws) { _, updated in
             if windowManager.isActive(updated.id) {
@@ -781,6 +772,49 @@ struct ContentView: View {
             .buttonStyle(.borderedProminent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct StatusBannerView: View {
+    @ObservedObject var banner: StatusBannerModel
+
+    var body: some View {
+        if let status = banner.message {
+            Divider()
+            HStack(spacing: 8) {
+                statusIcon(for: banner.severity)
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(statusColor(for: banner.severity))
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(Color(nsColor: .windowBackgroundColor))
+        }
+    }
+
+    @ViewBuilder
+    private func statusIcon(for severity: StatusSeverity) -> some View {
+        switch severity {
+        case .info:
+            Image(systemName: "info.circle").foregroundStyle(.secondary)
+        case .success:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .warning:
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        case .error:
+            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+        }
+    }
+
+    private func statusColor(for severity: StatusSeverity) -> Color {
+        switch severity {
+        case .info: return .secondary
+        case .success: return .primary
+        case .warning: return .orange
+        case .error: return .red
+        }
     }
 }
 
