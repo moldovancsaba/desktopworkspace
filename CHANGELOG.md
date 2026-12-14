@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.1] - 2026-12-14
+### Added & Polished
+- **Flush Pending Saves on Quit:** `WorkspaceStore` and `WindowManager` observe `NSApplication.willTerminateNotification` to flush any pending debounced `workspaces.json` or `active_sessions.json` writes before exit.
+- **Companion Resource Labels:** Added an optional `Label` input field when adding URL, folder, or command companion resources in `ContentView`.
+- **Extended Session Restore State:** `active_sessions.json` now persists and restores `windowNumber`, `isDockedToSidebar`, `isMaximized`, and `isVirtualHidden` across app restarts.
+- **Keyboard Shortcuts Cheat-Sheet:** Added a `Keyboard Shortcuts` submenu in `MenuBarExtra` listing all global and in-app hotkeys.
+
 ## [1.8.0] - 2026-12-14
 ### Performance & Snappiness
 - **Event-Driven `AXObserver` Auto-Lock:** Replaced the 1.2s background AX polling loop with `AutoLockObserver` (`AXObserverCreate` watching `kAXMovedNotification`, `kAXResizedNotification`, and `kAXUIElementDestroyedNotification`), reducing idle Auto-Lock CPU to ~0%.

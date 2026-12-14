@@ -10,6 +10,7 @@ struct ContentView: View {
     @State private var pendingPresetReplacement: LayoutPreset?
     @State private var newResourceKind: ResourceKind = .url
     @State private var newResourceValue: String = ""
+    @State private var newResourceLabel: String = ""
     @State private var syncTask: Task<Void, Never>?
 
     var body: some View {
@@ -669,6 +670,10 @@ struct ContentView: View {
                             }
                             .frame(width: 120)
 
+                            TextField("Label (optional)", text: $newResourceLabel)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 130)
+
                             TextField(newResourceKind.placeholder, text: $newResourceValue)
                                 .textFieldStyle(.roundedBorder)
                                 .onSubmit {
@@ -727,8 +732,16 @@ struct ContentView: View {
     private func addPendingResource(to workspace: Binding<SavedWorkspace>) {
         let trimmed = newResourceValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        workspace.wrappedValue.resources.append(WorkspaceResource(kind: newResourceKind, value: trimmed))
+        let trimmedLabel = newResourceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        workspace.wrappedValue.resources.append(
+            WorkspaceResource(
+                kind: newResourceKind,
+                value: trimmed,
+                label: trimmedLabel.isEmpty ? nil : trimmedLabel
+            )
+        )
         newResourceValue = ""
+        newResourceLabel = ""
     }
 
     private func browseForResourceFolder() {

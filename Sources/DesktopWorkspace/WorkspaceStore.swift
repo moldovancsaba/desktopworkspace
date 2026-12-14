@@ -31,6 +31,7 @@ final class WorkspaceStore: ObservableObject {
     private let iconCache = NSCache<NSString, NSImage>()
     private let saveQueue = DispatchQueue(label: "com.moldovancsaba.DesktopWorkspace.store", qos: .utility)
     private var pendingSaveWorkItem: DispatchWorkItem?
+    private var terminateObserver: NSObjectProtocol?
 
     init(saveURL: URL? = nil, loadAppsOnInit: Bool = false) {
         iconCache.countLimit = 128
@@ -47,6 +48,16 @@ final class WorkspaceStore: ObservableObject {
         loadWorkspaces()
         if loadAppsOnInit {
             loadInstalledApps()
+        }
+
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.flushWorkspaces()
+            }
         }
     }
 
@@ -143,6 +154,13 @@ final class WorkspaceStore: ObservableObject {
         }
         pendingSaveWorkItem = item
         saveQueue.asyncAfter(deadline: .now() + 0.25, execute: item)
+    }
+
+    func flushWorkspaces() {
+        guard pendingSaveWorkItem != nil else { return }
+        pendingSaveWorkItem?.cancel()
+        pendingSaveWorkItem = nil
+        Self.writeWorkspaces(workspaces, to: saveURL)
     }
 
     private static func writeWorkspaces(_ snapshot: [SavedWorkspace], to url: URL) {

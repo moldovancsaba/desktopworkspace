@@ -110,6 +110,14 @@ struct DesktopWorkspaceApp: App {
                 }
             }
 
+            Menu("Keyboard Shortcuts") {
+                Text("⌥⌘1–9  Launch / Focus Workspace")
+                Text("⌥⌘R  Re-Align Active Workspace (Global)")
+                Divider()
+                Text("⌘R  Launch Selected (In-App)")
+                Text("⌘⇧R  Re-Align Active (In-App)")
+            }
+
             Button("Quit") {
                 NSApplication.shared.terminate(nil)
             }

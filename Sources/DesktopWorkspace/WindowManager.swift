@@ -47,6 +47,7 @@ final class WindowManager: ObservableObject {
     }
 
     private var activeObserver: NSObjectProtocol?
+    private var terminateObserver: NSObjectProtocol?
     private var didPromptAccessibilityThisSession = false
     private let sessionPersistQueue = DispatchQueue(label: "com.moldovancsaba.DesktopWorkspace.sessions", qos: .utility)
     private var pendingPersistWorkItem: DispatchWorkItem?
@@ -229,6 +230,15 @@ final class WindowManager: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshAccessibilityStatus()
+            }
+        }
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.flushActiveSessions()
             }
         }
     }
@@ -1198,8 +1208,9 @@ final class WindowManager: ObservableObject {
         return folder.appendingPathComponent("active_sessions.json")
     }
 
-    private func persistActiveSessions() {
-        let snapshots: [SavedActiveSession] = activeSessions.values.map { session in
+    private func buildSessionSnapshots() -> [SavedActiveSession] {
+        let cgBounds = allCGWindowBounds()
+        return activeSessions.values.map { session in
             let tracked: [SavedTrackedWindow] = session.trackedSlotWindows.compactMap { (slotId, win) in
                 guard isWindowAlive(win) else { return nil }
                 let pid = pidForElement(win)
@@ -1208,32 +1219,62 @@ final class WindowManager: ObservableObject {
                     ?? ""
                 guard !bundleId.isEmpty else { return nil }
                 let title = stringAttribute(win, kAXTitleAttribute)
+                let pos = pointAttribute(win, kAXPositionAttribute) ?? .zero
+                let sz = sizeAttribute(win, kAXSizeAttribute) ?? .zero
+                let matchedNum = cgBounds.min(by: { a, b in
+                    let da = abs(a.value.origin.x - pos.x) + abs(a.value.origin.y - pos.y) + abs(a.value.width - sz.width) + abs(a.value.height - sz.height)
+                    let db = abs(b.value.origin.x - pos.x) + abs(b.value.origin.y - pos.y) + abs(b.value.width - sz.width) + abs(b.value.height - sz.height)
+                    return da < db
+                })
+                let resolvedWinNum: Int? = matchedNum.flatMap { entry in
+                    let d = abs(entry.value.origin.x - pos.x) + abs(entry.value.origin.y - pos.y) + abs(entry.value.width - sz.width) + abs(entry.value.height - sz.height)
+                    return d <= 40 ? entry.key : nil
+                }
                 return SavedTrackedWindow(
                     slotId: slotId,
                     bundleIdentifier: bundleId,
-                    windowNumber: nil,
+                    windowNumber: resolvedWinNum,
                     windowTitle: title
                 )
             }
+            let isVirtualHidden = session.workspace.spaceBehavior == .virtualSwitch &&
+                session.trackedSlotWindows.values.allSatisfy { isWindowMinimized($0) }
             return SavedActiveSession(
                 workspaceId: session.workspace.id,
                 displayTag: session.screen.displayTag,
-                trackedWindows: tracked
+                trackedWindows: tracked,
+                isDockedToSidebar: session.frameController?.isDockedToSidebar ?? false,
+                isMaximized: session.frameController?.isMaximized ?? false,
+                isVirtualHidden: isVirtualHidden
             )
         }
+    }
 
+    private func persistActiveSessions() {
+        let snapshots = buildSessionSnapshots()
         pendingPersistWorkItem?.cancel()
         let url = activeSessionsURL
         let item = DispatchWorkItem {
-            do {
-                let data = try JSONEncoder().encode(snapshots)
-                try data.write(to: url, options: .atomic)
-            } catch {
-                wmLogger.error("Failed to persist active sessions: \(error.localizedDescription, privacy: .public)")
-            }
+            Self.writeSessionSnapshots(snapshots, to: url)
         }
         pendingPersistWorkItem = item
         sessionPersistQueue.asyncAfter(deadline: .now() + 0.25, execute: item)
+    }
+
+    func flushActiveSessions() {
+        guard pendingPersistWorkItem != nil else { return }
+        pendingPersistWorkItem?.cancel()
+        pendingPersistWorkItem = nil
+        Self.writeSessionSnapshots(buildSessionSnapshots(), to: activeSessionsURL)
+    }
+
+    private static func writeSessionSnapshots(_ snapshots: [SavedActiveSession], to url: URL) {
+        do {
+            let data = try JSONEncoder().encode(snapshots)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            wmLogger.error("Failed to persist active sessions: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     func restoreActiveSessions(workspaces: [SavedWorkspace], onFrameSaved: ((UUID, CGRect) -> Void)? = nil) {
@@ -1245,6 +1286,7 @@ final class WindowManager: ObservableObject {
             return
         }
 
+        let cgBounds = allCGWindowBounds()
         var usedElements: [AXUIElement] = []
         var restoredCount = 0
 
@@ -1261,11 +1303,27 @@ final class WindowManager: ObservableObject {
                     let candidates = standardWindows(of: appEl).filter { win in
                         !containsElement(win, in: usedElements)
                     }
-                    let matched: AXUIElement?
-                    if let expectedTitle = item.windowTitle, !expectedTitle.isEmpty {
+                    var matched: AXUIElement?
+                    if let winNum = item.windowNumber, let targetRect = cgBounds[winNum] {
+                        var best: AXUIElement?
+                        var bestDist = Double.greatestFiniteMagnitude
+                        for c in candidates {
+                            let pos = pointAttribute(c, kAXPositionAttribute) ?? .zero
+                            let sz = sizeAttribute(c, kAXSizeAttribute) ?? .zero
+                            let dist = abs(pos.x - targetRect.origin.x) + abs(pos.y - targetRect.origin.y) + abs(sz.width - targetRect.width) + abs(sz.height - targetRect.height)
+                            if dist < bestDist {
+                                bestDist = dist
+                                best = c
+                            }
+                        }
+                        if let best, bestDist <= 120 {
+                            matched = best
+                        }
+                    }
+                    if matched == nil, let expectedTitle = item.windowTitle, !expectedTitle.isEmpty {
                         matched = candidates.first(where: { stringAttribute($0, kAXTitleAttribute) == expectedTitle })
-                            ?? candidates.first
-                    } else {
+                    }
+                    if matched == nil {
                         matched = candidates.first
                     }
                     if let win = matched {
@@ -1297,6 +1355,17 @@ final class WindowManager: ObservableObject {
             activeSessions[ws.id] = session
             session.autoLockObserver = makeAutoLockObserver(for: ws.id)
             activeSessions[ws.id] = session
+
+            if let fc = frameController {
+                if snap.isMaximized {
+                    fc.toggleMaximize()
+                }
+                if snap.isDockedToSidebar {
+                    fc.toggleSidebarDock()
+                }
+            } else if snap.isVirtualHidden {
+                setTrackedWindowsMinimized(true, for: ws.id)
+            }
             restoredCount += 1
         }
 

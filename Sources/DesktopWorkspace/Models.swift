@@ -355,6 +355,35 @@ struct SavedActiveSession: Codable, Hashable {
     var workspaceId: UUID
     var displayTag: String?
     var trackedWindows: [SavedTrackedWindow]
+    var isDockedToSidebar: Bool = false
+    var isMaximized: Bool = false
+    var isVirtualHidden: Bool = false
+
+    init(
+        workspaceId: UUID,
+        displayTag: String?,
+        trackedWindows: [SavedTrackedWindow],
+        isDockedToSidebar: Bool = false,
+        isMaximized: Bool = false,
+        isVirtualHidden: Bool = false
+    ) {
+        self.workspaceId = workspaceId
+        self.displayTag = displayTag
+        self.trackedWindows = trackedWindows
+        self.isDockedToSidebar = isDockedToSidebar
+        self.isMaximized = isMaximized
+        self.isVirtualHidden = isVirtualHidden
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        workspaceId = try c.decode(UUID.self, forKey: .workspaceId)
+        displayTag = try c.decodeIfPresent(String.self, forKey: .displayTag)
+        trackedWindows = try c.decode([SavedTrackedWindow].self, forKey: .trackedWindows)
+        isDockedToSidebar = try c.decodeIfPresent(Bool.self, forKey: .isDockedToSidebar) ?? false
+        isMaximized = try c.decodeIfPresent(Bool.self, forKey: .isMaximized) ?? false
+        isVirtualHidden = try c.decodeIfPresent(Bool.self, forKey: .isVirtualHidden) ?? false
+    }
 }
 
 struct SavedWorkspace: Identifiable, Codable, Hashable {

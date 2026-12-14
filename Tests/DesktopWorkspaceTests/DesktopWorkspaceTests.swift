@@ -51,13 +51,19 @@ final class DesktopWorkspaceTests: XCTestCase {
             displayTag: "Built-in Retina Display#1",
             trackedWindows: [
                 SavedTrackedWindow(slotId: 0, bundleIdentifier: "com.apple.Safari", windowNumber: 42, windowTitle: "Start Page")
-            ]
+            ],
+            isDockedToSidebar: true,
+            isMaximized: false,
+            isVirtualHidden: true
         )
         let data = try JSONEncoder().encode([session])
         let decoded = try JSONDecoder().decode([SavedActiveSession].self, from: data)
         XCTAssertEqual(decoded.count, 1)
         XCTAssertEqual(decoded[0].displayTag, "Built-in Retina Display#1")
         XCTAssertEqual(decoded[0].trackedWindows.first?.windowNumber, 42)
+        XCTAssertTrue(decoded[0].isDockedToSidebar)
+        XCTAssertFalse(decoded[0].isMaximized)
+        XCTAssertTrue(decoded[0].isVirtualHidden)
     }
 
     func testSavedWorkspaceEncodesAndDecodesResources() throws {
